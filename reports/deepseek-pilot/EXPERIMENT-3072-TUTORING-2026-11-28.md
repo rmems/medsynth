@@ -13,9 +13,8 @@ emitted `locator: "sec4"`, a prefix of two approved locators rather than an appr
 locator itself. The question was whether a larger budget removes that failure or
 whether it is an independent citation-generation defect.
 
-Control quality is stronger here than in the vignette experiment: the system prompt
-is byte-identical to the baseline request, and the user prompt differs by exactly
-one line —
+The archived request pairs differ only in the API `max_tokens` value and the
+matching budget line in the user prompt:
 
 ```
 - Output token budget: 1200.      →      - Output token budget: 3072.
@@ -71,6 +70,8 @@ baseline response, which remains rejected and frozen in the baseline directory.
 | Exp 4096 | vignette | 4096 | 2 | 2 | 5,502 | 0.003379 |
 | Exp 3072 | tutoring | 3072 | 2 | 2 | 1,824 | 0.001290 |
 | **Total** | | | **10** | **7** | **13,825** | **$0.009307** |
+
+Costs are rounded per row. The total uses the original provider amounts.
 
 Both attempts per format passed generation checks at the tested settings: 4,096 for
 vignettes, 3,072 for tutoring, and 1,200 for MCQs (819 and 880 tokens used).
