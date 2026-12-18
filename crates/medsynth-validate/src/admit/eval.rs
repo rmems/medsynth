@@ -237,12 +237,15 @@ pub(super) fn same_model(
 ) -> bool {
     // Picker labels do not identify a checkpoint. A checker from the
     // same model family therefore cannot establish independence here.
-    if let Some(model) = ctx.batch.hyperagent_model()
-        && let Some(family) = model.split_whitespace().next()
-        && model_id
+    let draft_family = ctx
+        .batch
+        .hyperagent_model()
+        .and_then(|model| model.split_whitespace().next());
+    if draft_family.is_some_and(|family| {
+        model_id
             .to_ascii_lowercase()
             .contains(&family.to_ascii_lowercase())
-    {
+    }) {
         return true;
     }
     let id = record.record_id();

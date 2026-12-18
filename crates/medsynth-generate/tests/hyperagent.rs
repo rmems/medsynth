@@ -63,24 +63,7 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
     let pack_path = dir.join("task-pack.json");
     let digest = export(&paths, MODEL, &pack_path).unwrap();
     let pack = common::read_json(&pack_path);
-    let mut rows = Vec::new();
-    for task in pack["tasks"].as_array().unwrap() {
-        let format = task["format"].as_str().unwrap();
-        let gold = fs::read_to_string(root.join(format!("data/gold/{format}.jsonl"))).unwrap();
-        let mut record = gold
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|row| {
-                ["domain", "subdomain", "tier"]
-                    .iter()
-                    .all(|key| row[key] == task[key])
-            })
-            .unwrap();
-        record["id"] = task["id"].clone();
-        record["provenance"] = pack["provenance"].clone();
-        record["verification_status"] = json!("unverified");
-        rows.push(json!({ "channel": "hyperagent", "model": MODEL, "record": record }).to_string());
-    }
+    let rows = returned_rows(&root, &pack);
     let original_rows = rows.join("\r\n") + "\r\n";
     let mut manifest = json!({
         "channel": "hyperagent", "model": MODEL, "task_pack_sha256": digest,
@@ -147,4 +130,26 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
     }
     fs::write(&pack_path, b"{}").unwrap();
     reject("task-pack hash mismatch");
+}
+
+fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
+    let mut rows = Vec::new();
+    for task in pack["tasks"].as_array().unwrap() {
+        let format = task["format"].as_str().unwrap();
+        let gold = fs::read_to_string(root.join(format!("data/gold/{format}.jsonl"))).unwrap();
+        let mut record = gold
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| {
+                ["domain", "subdomain", "tier"]
+                    .iter()
+                    .all(|key| row[key] == task[key])
+            })
+            .unwrap();
+        record["id"] = task["id"].clone();
+        record["provenance"] = pack["provenance"].clone();
+        record["verification_status"] = json!("unverified");
+        rows.push(json!({ "channel": "hyperagent", "model": MODEL, "record": record }).to_string());
+    }
+    rows
 }

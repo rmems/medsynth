@@ -41,7 +41,66 @@ fn receipts(value: &Value, id: &str, sources: &BTreeMap<String, String>, out: &m
 
 #[test]
 fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
-    let mut harness = Harness::new("hyperagent-release-hold");
+    let mut harness = smoke_fixture();
+    let batch = harness.dir.join("batch");
+    harness.index();
+    let mut config = harness.config(true);
+    config.sample_rate = 1.0;
+    let mut same_family = config.clone();
+    same_family.solver.as_mut().unwrap().model_id = "deepseek/deepseek-v4.1-flash-1017".into();
+    let same_family_opts = harness.opts(same_family, &sources_path());
+    let report = medsynth_validate::admit::run(&same_family_opts).unwrap();
+    let non_independent = outcome(&report, "hyperagent-mcq-0");
+    assert_eq!(
+        (non_independent.outcome, non_independent.stage),
+        (Outcome::Rejected, Some(2))
+    );
+
+    let opts = harness.opts(config, &sources_path());
+    let mut overrides = Overrides::default();
+    overrides.claim_verdict.insert(
+        (
+            "hyperagent-tutoring-example-0".into(),
+            "/tutor_response".into(),
+        ),
+        "unsupported".into(),
+    );
+    let report = harness.settle(&opts, &overrides);
+    let unsupported = outcome(&report, "hyperagent-tutoring-example-0");
+    assert_eq!(
+        (unsupported.outcome, unsupported.stage),
+        (Outcome::Rejected, Some(3))
+    );
+    assert!(report.admitted_shards.is_empty());
+    let missing = outcome(&report, "hyperagent-mcq-1");
+    assert_eq!(
+        (missing.outcome, missing.stage),
+        (Outcome::Rejected, Some(0))
+    );
+    assert!(missing.reasons[0].contains("no rights envelope"));
+    let reviewed = outcome(&report, "hyperagent-mcq-0");
+    assert_eq!(
+        (reviewed.outcome, reviewed.stage),
+        (Outcome::Held, Some(5)),
+        "{reviewed:?}"
+    );
+    assert_eq!(reviewed.status, "anchor-checked");
+    assert!(reviewed.reasons[0].contains("checkpoint revision"));
+    assert!(
+        report
+            .review
+            .results
+            .iter()
+            .any(|result| result.record_id == reviewed.record_id && result.outcome == "pass")
+    );
+
+    fs::write(batch.join("returned-jsonl.original"), "tampered").unwrap();
+    let error = medsynth_validate::admit::run(&opts).unwrap_err();
+    assert!(error.contains("original digest differs"));
+}
+
+fn smoke_fixture() -> Harness {
+    let harness = Harness::new("hyperagent-release-hold");
     let batch = harness.dir.join("batch");
     #[derive(serde::Deserialize)]
     struct Registry {
@@ -102,58 +161,5 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
         manifest[field] = json!(sha256_hex(name.as_bytes()));
     }
     fs::write(batch.join("manifest.json"), manifest.to_string()).unwrap();
-    harness.index();
-    let mut config = harness.config(true);
-    config.sample_rate = 1.0;
-    let mut same_family = config.clone();
-    same_family.solver.as_mut().unwrap().model_id = "deepseek/deepseek-v4.1-flash-1017".into();
-    let same_family_opts = harness.opts(same_family, &sources_path());
-    let report = medsynth_validate::admit::run(&same_family_opts).unwrap();
-    let non_independent = outcome(&report, "hyperagent-mcq-0");
-    assert_eq!(
-        (non_independent.outcome, non_independent.stage),
-        (Outcome::Rejected, Some(2))
-    );
-
-    let opts = harness.opts(config, &sources_path());
-    let mut overrides = Overrides::default();
-    overrides.claim_verdict.insert(
-        (
-            "hyperagent-tutoring-example-0".into(),
-            "/tutor_response".into(),
-        ),
-        "unsupported".into(),
-    );
-    let report = harness.settle(&opts, &overrides);
-    let unsupported = outcome(&report, "hyperagent-tutoring-example-0");
-    assert_eq!(
-        (unsupported.outcome, unsupported.stage),
-        (Outcome::Rejected, Some(3))
-    );
-    assert!(report.admitted_shards.is_empty());
-    let missing = outcome(&report, "hyperagent-mcq-1");
-    assert_eq!(
-        (missing.outcome, missing.stage),
-        (Outcome::Rejected, Some(0))
-    );
-    assert!(missing.reasons[0].contains("no rights envelope"));
-    let reviewed = outcome(&report, "hyperagent-mcq-0");
-    assert_eq!(
-        (reviewed.outcome, reviewed.stage),
-        (Outcome::Held, Some(5)),
-        "{reviewed:?}"
-    );
-    assert_eq!(reviewed.status, "anchor-checked");
-    assert!(reviewed.reasons[0].contains("checkpoint revision"));
-    assert!(
-        report
-            .review
-            .results
-            .iter()
-            .any(|result| result.record_id == reviewed.record_id && result.outcome == "pass")
-    );
-
-    fs::write(batch.join("returned-jsonl.original"), "tampered").unwrap();
-    let error = medsynth_validate::admit::run(&opts).unwrap_err();
-    assert!(error.contains("original digest differs"));
+    harness
 }

@@ -153,6 +153,14 @@ fn check_invariants(record: &GeneratedRecord, context: &ValidationContext<'_>) -
     if provenance.generator.trim().is_empty() {
         errors.push("provenance.generator is blank".to_owned());
     }
+    let teacher_generator = match &context.expected {
+        ExpectedProvenance::Hyperagent { .. } => Some("teacher-hyperagent-v1"),
+        ExpectedProvenance::Teacher { .. } => Some("teacher-pipeline-v1"),
+        ExpectedProvenance::Procedural => None,
+    };
+    if let Some(generator) = teacher_generator.filter(|g| provenance.generator != *g) {
+        errors.push(format!("teacher draft's generator must be `{generator}`"));
+    }
     match &context.expected {
         ExpectedProvenance::Procedural => {
             check_procedural_provenance(provenance, &mut errors);
@@ -161,25 +169,13 @@ fn check_invariants(record: &GeneratedRecord, context: &ValidationContext<'_>) -
             model,
             prompt_version,
         } => {
-            check_teacher_provenance(
-                provenance,
-                model,
-                prompt_version,
-                "teacher-hyperagent-v1",
-                &mut errors,
-            );
+            check_teacher_provenance(provenance, model, prompt_version, &mut errors);
         }
         ExpectedProvenance::Teacher {
             pin,
             prompt_version,
         } => {
-            check_teacher_provenance(
-                provenance,
-                &pin.variant,
-                prompt_version,
-                "teacher-pipeline-v1",
-                &mut errors,
-            );
+            check_teacher_provenance(provenance, &pin.variant, prompt_version, &mut errors);
         }
     }
     check_anchors(record, context, &mut errors);
@@ -273,12 +269,8 @@ fn check_teacher_provenance(
     provenance: &Provenance,
     model: &str,
     prompt_version: &str,
-    generator: &str,
     errors: &mut Vec<String>,
 ) {
-    if provenance.generator != generator {
-        errors.push(format!("teacher draft's generator must be `{generator}`"));
-    }
     if provenance.model.as_deref() != Some(model) {
         errors.push(format!(
             "teacher draft's model must be pinned variant `{}`",

@@ -306,13 +306,13 @@ fn check_hyperagent_originals(
         return Ok(());
     };
     let model = manifest["model"].as_str().unwrap_or_default();
-    if !medsynth_schema::teacher_pin::HYPERAGENT_MODELS.contains(&model)
-        || records.len() != 6
-        || records.iter().any(|record| {
-            record.value["provenance"]["model"] != model
-                || record.value["provenance"]["generator"] != "teacher-hyperagent-v1"
-        })
-    {
+    let mixed = records.iter().any(|record| {
+        let provenance = &record.value["provenance"];
+        provenance["model"] != model || provenance["generator"] != "teacher-hyperagent-v1"
+    });
+    let known_model = medsynth_schema::teacher_pin::HYPERAGENT_MODELS.contains(&model);
+    let expected_count = records.len() == 6;
+    if [known_model, expected_count, !mixed].contains(&false) {
         return Err("invalid or mixed Hyperagent smoke batch".to_owned());
     }
     for (field, filename) in [

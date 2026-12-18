@@ -33,6 +33,24 @@ struct Task {
     anchors: Vec<Value>,
 }
 
+impl Task {
+    fn check_taxonomy(&self, record: &Value) -> Result<()> {
+        let taxonomy = [
+            ("domain", &self.domain),
+            ("subdomain", &self.subdomain),
+            ("tier", &self.tier),
+        ];
+        ensure!(
+            taxonomy
+                .iter()
+                .all(|(field, expected)| record[field] == expected.as_str()),
+            "{}: taxonomy differs from task",
+            self.id
+        );
+        Ok(())
+    }
+}
+
 struct Exchange {
     plan: BatchPlan,
     pin: TeacherPinEntry,
@@ -66,15 +84,46 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
         .teacher
         .as_ref()
         .context("missing smoke prompt configuration")?;
+    let tasks = smoke_tasks(&plan, &pin, model)?;
+    let schemas: BTreeMap<_, Value> = Format::all()
+        .into_iter()
+        .map(|format| {
+            let file = paths.schemas.join(format!("{}.v1.json", format.slug()));
+            Ok((format, serde_json::from_slice(&fs::read(file)?)?))
+        })
+        .collect::<Result<_>>()?;
+    let pack = json!({
+        "version": 1, "channel": CHANNEL, "model": model,
+        "instructions": INSTRUCTIONS,
+        "provenance": {
+            "generator": "teacher-hyperagent-v1", "model": model,
+            "prompt_version": selection.prompt_version, "template_version": null
+        },
+        "sources_sha256": plan.registry.file_sha256, "taxonomy_sha256": plan.matrix.sha256,
+        "pin_entry_sha256": pin.entry_sha256, "config_sha256": plan.config_sha256,
+        "max_output_tokens_per_record": selection.max_output_tokens,
+        "tasks": tasks, "schemas": schemas,
+    });
+    let mut pack = serde_json::to_vec_pretty(&pack)?;
+    pack.push(b'\n');
+    Ok(Exchange {
+        plan,
+        pin,
+        tasks,
+        pack,
+    })
+}
+
+fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<Vec<Task>> {
     let mut counts = BTreeMap::new();
     let mut tasks = Vec::new();
-    for cell in &config.cells {
+    for cell in &plan.config.cells {
         ensure!(
             cell.lane == Lane::Teacher && (1..=2).contains(&cell.count),
             "smoke requires teacher cells of one or two tasks"
         );
         ensure!(
-            super::batch::smoke_budget_allows(&plan, cell),
+            super::batch::smoke_budget_allows(plan, cell),
             "smoke exceeds the cell attempt budget"
         );
         let count = counts.entry(cell.format).or_insert(0);
@@ -82,7 +131,7 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
             *count + cell.count <= 2,
             "smoke requires exactly two tasks per format"
         );
-        let anchors: Vec<_> = anchor_pack(&plan, cell).into_iter().map(|anchor| {
+        let anchors: Vec<_> = anchor_pack(plan, cell).into_iter().map(|anchor| {
             json!({"source_id": anchor.source_id, "locator": anchor.locator, "fact": anchor.fact})
         }).collect();
         ensure!(
@@ -113,33 +162,7 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
         tasks.len() == 6,
         "smoke requires exactly two tasks per format"
     );
-    let schemas: BTreeMap<_, Value> = Format::all()
-        .into_iter()
-        .map(|format| {
-            let file = paths.schemas.join(format!("{}.v1.json", format.slug()));
-            Ok((format, serde_json::from_slice(&fs::read(file)?)?))
-        })
-        .collect::<Result<_>>()?;
-    let pack = json!({
-        "version": 1, "channel": CHANNEL, "model": model,
-        "instructions": INSTRUCTIONS,
-        "provenance": {
-            "generator": "teacher-hyperagent-v1", "model": model,
-            "prompt_version": selection.prompt_version, "template_version": null
-        },
-        "sources_sha256": plan.registry.file_sha256, "taxonomy_sha256": plan.matrix.sha256,
-        "pin_entry_sha256": pin.entry_sha256, "config_sha256": plan.config_sha256,
-        "max_output_tokens_per_record": selection.max_output_tokens,
-        "tasks": tasks, "schemas": schemas,
-    });
-    let mut pack = serde_json::to_vec_pretty(&pack)?;
-    pack.push(b'\n');
-    Ok(Exchange {
-        plan,
-        pin,
-        tasks,
-        pack,
-    })
+    Ok(tasks)
 }
 
 /// Write a task pack once and return its exact-byte SHA-256.
@@ -190,54 +213,130 @@ struct Receipt {
 pub fn import(paths: &PlanPaths, model: &str, input: &Path, out: &Path) -> Result<()> {
     check_output_dir(paths, out)?;
     let exchange = exchange(paths, model)?;
-    let pack = fs::read(input.join("task-pack.json"))?;
+    let files = ReturnedFiles::load(input, model, &exchange.pack)?;
+    let batch = parse_rows(&exchange, model, &files)?;
+    files.write_batch(out, batch)
+}
+
+struct ReturnedFiles {
+    pack: Vec<u8>,
+    receipt_bytes: Vec<u8>,
+    receipt: Receipt,
+    manifest: Vec<u8>,
+    artifact: Vec<u8>,
+    returned: ReturnedManifest,
+}
+
+impl ReturnedFiles {
+    fn load(input: &Path, model: &str, expected_pack: &[u8]) -> Result<Self> {
+        let pack = fs::read(input.join("task-pack.json"))?;
+        ensure!(
+            pack == expected_pack,
+            "task-pack hash mismatch against current pinned inputs"
+        );
+        let receipt_bytes = fs::read(input.join("operator-receipt.json"))?;
+        let receipt: Receipt = serde_json::from_slice(&receipt_bytes)?;
+        ensure!(
+            receipt.channel == CHANNEL && receipt.model == model,
+            "operator receipt channel or model mismatch"
+        );
+        ensure!(
+            !receipt.captured_at.trim().is_empty(),
+            "operator receipt lacks capture timestamp"
+        );
+        let manifest = fs::read(input.join("returned-manifest.json"))?;
+        let artifact = fs::read(input.join("returned.jsonl"))?;
+        let pack_hash = sha256_hex(&pack);
+        let manifest_hash = sha256_hex(&manifest);
+        let artifact_hash = sha256_hex(&artifact);
+        ensure!(
+            receipt.task_pack_sha256 == pack_hash,
+            "operator receipt task-pack hash mismatch"
+        );
+        ensure!(
+            receipt.manifest_sha256 == manifest_hash,
+            "returned manifest hash mismatch"
+        );
+        ensure!(
+            receipt.artifact_sha256 == artifact_hash,
+            "returned artifact hash mismatch"
+        );
+        let returned: ReturnedManifest = serde_json::from_slice(&manifest)?;
+        ensure!(
+            returned.channel == CHANNEL && returned.model == model,
+            "returned manifest channel or model mismatch"
+        );
+        ensure!(
+            returned.task_pack_sha256 == pack_hash,
+            "returned manifest task-pack hash mismatch"
+        );
+        ensure!(
+            returned.artifact_sha256 == artifact_hash,
+            "returned manifest artifact hash mismatch"
+        );
+        Ok(Self {
+            pack,
+            receipt_bytes,
+            receipt,
+            manifest,
+            artifact,
+            returned,
+        })
+    }
+
+    fn write_batch(self, out: &Path, batch: ImportedBatch) -> Result<()> {
+        let ReturnedFiles {
+            pack,
+            receipt_bytes,
+            receipt,
+            manifest,
+            artifact,
+            returned,
+            ..
+        } = self;
+        let pack_hash = returned.task_pack_sha256;
+        let artifact_hash = returned.artifact_sha256;
+        let local_manifest = json!({
+            "manifest_version": 1, "batch_id": format!("hyperagent-{}", &artifact_hash[..20]),
+            "channel": CHANNEL, "model": receipt.model, "task_pack_sha256": pack_hash,
+            "artifact_sha256": artifact_hash, "returned_manifest_sha256": receipt.manifest_sha256,
+            "operator_receipt_sha256": sha256_hex(&receipt_bytes),
+            "captured_at": receipt.captured_at, "run_id": receipt.run_id,
+            "records": batch.records, "anchor_receipts": batch.receipts,
+            "rights_envelopes": batch.envelopes,
+        });
+        fs::create_dir(out)
+            .context("import requires a fresh output directory with an existing parent")?;
+        let result = (|| -> Result<()> {
+            for (file, bytes) in [
+                ("task-pack.original", pack.as_slice()),
+                ("operator-receipt.original", receipt_bytes.as_slice()),
+                ("returned-manifest.original", manifest.as_slice()),
+                ("returned-jsonl.original", artifact.as_slice()),
+            ] {
+                fs::write(out.join(file), bytes)?;
+            }
+            for (format, shard) in batch.shards {
+                fs::write(out.join(format!("{}.jsonl", format.slug())), shard)?;
+            }
+            fs::write(
+                out.join("manifest.json"),
+                serde_json::to_vec_pretty(&local_manifest)?,
+            )?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // Only remove the fresh directory created by this import.
+            let _ = fs::remove_dir_all(out);
+        }
+        result
+    }
+}
+
+fn parse_rows(exchange: &Exchange, model: &str, files: &ReturnedFiles) -> Result<ImportedBatch> {
+    let lines: Vec<_> = std::str::from_utf8(&files.artifact)?.lines().collect();
     ensure!(
-        pack == exchange.pack,
-        "task-pack hash mismatch against current pinned inputs"
-    );
-    let receipt_bytes = fs::read(input.join("operator-receipt.json"))?;
-    let receipt: Receipt = serde_json::from_slice(&receipt_bytes)?;
-    ensure!(
-        receipt.channel == CHANNEL && receipt.model == model,
-        "operator receipt channel or model mismatch"
-    );
-    ensure!(
-        !receipt.captured_at.trim().is_empty(),
-        "operator receipt lacks capture timestamp"
-    );
-    let manifest = fs::read(input.join("returned-manifest.json"))?;
-    let artifact = fs::read(input.join("returned.jsonl"))?;
-    let pack_hash = sha256_hex(&pack);
-    let manifest_hash = sha256_hex(&manifest);
-    let artifact_hash = sha256_hex(&artifact);
-    ensure!(
-        receipt.task_pack_sha256 == pack_hash,
-        "operator receipt task-pack hash mismatch"
-    );
-    ensure!(
-        receipt.manifest_sha256 == manifest_hash,
-        "returned manifest hash mismatch"
-    );
-    ensure!(
-        receipt.artifact_sha256 == artifact_hash,
-        "returned artifact hash mismatch"
-    );
-    let returned: ReturnedManifest = serde_json::from_slice(&manifest)?;
-    ensure!(
-        returned.channel == CHANNEL && returned.model == model,
-        "returned manifest channel or model mismatch"
-    );
-    ensure!(
-        returned.task_pack_sha256 == pack_hash,
-        "returned manifest task-pack hash mismatch"
-    );
-    ensure!(
-        returned.artifact_sha256 == artifact_hash,
-        "returned manifest artifact hash mismatch"
-    );
-    let lines: Vec<_> = std::str::from_utf8(&artifact)?.lines().collect();
-    ensure!(
-        returned.count == lines.len() && lines.len() == exchange.tasks.len(),
+        files.returned.count == lines.len() && lines.len() == exchange.tasks.len(),
         "returned draft count mismatch"
     );
 
@@ -266,43 +365,11 @@ pub fn import(paths: &PlanPaths, model: &str, input: &Path, out: &Path) -> Resul
             .as_str()
             .and_then(|id| remaining.remove(id))
             .context("unexpected or duplicate task id")?;
-        batch.add(&exchange, task, model, raw, &value)?;
+        task.check_taxonomy(&value)?;
+        batch.add(exchange, task, &row)?;
     }
 
-    let local_manifest = json!({
-        "manifest_version": 1, "batch_id": format!("hyperagent-{}", &artifact_hash[..20]),
-        "channel": CHANNEL, "model": model, "task_pack_sha256": pack_hash,
-        "artifact_sha256": artifact_hash, "returned_manifest_sha256": manifest_hash,
-        "operator_receipt_sha256": sha256_hex(&receipt_bytes),
-        "captured_at": receipt.captured_at, "run_id": receipt.run_id,
-        "records": batch.records, "anchor_receipts": batch.receipts,
-        "rights_envelopes": batch.envelopes,
-    });
-    fs::create_dir(out)
-        .context("import requires a fresh output directory with an existing parent")?;
-    let result = (|| -> Result<()> {
-        for (file, bytes) in [
-            ("task-pack.original", pack.as_slice()),
-            ("operator-receipt.original", receipt_bytes.as_slice()),
-            ("returned-manifest.original", manifest.as_slice()),
-            ("returned-jsonl.original", artifact.as_slice()),
-        ] {
-            fs::write(out.join(file), bytes)?;
-        }
-        for (format, shard) in batch.shards {
-            fs::write(out.join(format!("{}.jsonl", format.slug())), shard)?;
-        }
-        fs::write(
-            out.join("manifest.json"),
-            serde_json::to_vec_pretty(&local_manifest)?,
-        )?;
-        Ok(())
-    })();
-    if result.is_err() {
-        // Only remove the fresh directory created by this import.
-        let _ = fs::remove_dir_all(out);
-    }
-    result
+    Ok(batch)
 }
 
 #[derive(Default)]
@@ -314,21 +381,9 @@ struct ImportedBatch {
 }
 
 impl ImportedBatch {
-    fn add(
-        &mut self,
-        exchange: &Exchange,
-        task: &Task,
-        model: &str,
-        raw: &str,
-        value: &Value,
-    ) -> Result<()> {
-        ensure!(
-            value["domain"] == task.domain
-                && value["subdomain"] == task.subdomain
-                && value["tier"] == task.tier,
-            "{}: taxonomy differs from task",
-            task.id
-        );
+    fn add(&mut self, exchange: &Exchange, task: &Task, row: &ReturnedRow<'_>) -> Result<()> {
+        let raw = row.record.get();
+        let model = row.model.as_str();
         let plan = &exchange.plan;
         let pin = &exchange.pin;
         let selection = plan
