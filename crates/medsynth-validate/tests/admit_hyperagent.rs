@@ -41,7 +41,7 @@ fn receipts(value: &Value, id: &str, sources: &BTreeMap<String, String>, out: &m
 
 #[test]
 fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
-    let mut harness = smoke_fixture();
+    let mut harness = smoke_fixture("hyperagent-release-hold");
     let batch = harness.dir.join("batch");
     harness.index();
     let mut config = harness.config(true);
@@ -99,8 +99,8 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
     assert!(error.contains("original digest differs"));
 }
 
-fn smoke_fixture() -> Harness {
-    let harness = Harness::new("hyperagent-release-hold");
+fn smoke_fixture(name: &str) -> Harness {
+    let harness = Harness::new(name);
     let batch = harness.dir.join("batch");
     #[derive(serde::Deserialize)]
     struct Registry {
@@ -119,6 +119,7 @@ fn smoke_fixture() -> Harness {
         })
         .collect();
     let mut records = Vec::new();
+    let mut originals = String::new();
     let mut envelopes = Vec::new();
     let mut anchor_receipts = Vec::new();
     let pin_entry = teacher_pin_entry(PIN);
@@ -134,6 +135,9 @@ fn smoke_fixture() -> Harness {
                 "prompt_version": "hyperagent-smoke-v1", "template_version": null,
             });
             let raw = record.to_string();
+            originals.push_str(&format!(
+                "{{\"channel\":\"hyperagent\",\"model\":\"{MODEL}\",\"record\":{raw}}}\n"
+            ));
             harness.add_batch_file(&format!("{format}/{id}.json"), &raw);
             let sha = sha256_hex(raw.as_bytes());
             records.push(json!({"id": id, "lane": "teacher", "channel": "hyperagent", "model": MODEL, "sha256": sha}));
@@ -147,19 +151,90 @@ fn smoke_fixture() -> Harness {
             receipts(&record, &id, &hashes, &mut anchor_receipts);
         }
     }
-    let mut manifest = json!({
+    let manifest = json!({
         "batch_id": "hyperagent-offline-fixture", "channel": "hyperagent", "model": MODEL,
         "records": records, "rights_envelopes": envelopes, "anchor_receipts": anchor_receipts,
     });
-    for (field, name) in [
-        ("task_pack_sha256", "task-pack.original"),
-        ("artifact_sha256", "returned-jsonl.original"),
-        ("returned_manifest_sha256", "returned-manifest.original"),
-        ("operator_receipt_sha256", "operator-receipt.original"),
+    write_originals(&batch, manifest, &originals);
+    harness
+}
+
+fn write_originals(batch: &std::path::Path, mut manifest: Value, artifact: &str) {
+    let pack = r#"{"channel":"hyperagent","model":"DeepSeek V4.1 Flash"}"#;
+    let pack_hash = sha256_hex(pack.as_bytes());
+    let artifact_hash = sha256_hex(artifact.as_bytes());
+    let time = "2026-12-17T00:00:00Z";
+    let returned = json!({
+        "channel": "hyperagent", "model": MODEL, "count": 6,
+        "task_pack_sha256": pack_hash, "artifact_sha256": artifact_hash,
+    })
+    .to_string();
+    let receipt = json!({
+        "channel": "hyperagent", "model": MODEL, "run_id": "drafting-thread",
+        "captured_at": time, "task_pack_sha256": pack_hash, "artifact_sha256": artifact_hash,
+        "manifest_sha256": sha256_hex(returned.as_bytes()),
+    })
+    .to_string();
+    manifest["run_id"] = json!("drafting-thread");
+    manifest["captured_at"] = json!(time);
+    for (field, name, data) in [
+        ("task_pack_sha256", "task-pack.original", pack),
+        ("artifact_sha256", "returned-jsonl.original", artifact),
+        (
+            "returned_manifest_sha256",
+            "returned-manifest.original",
+            returned.as_str(),
+        ),
+        (
+            "operator_receipt_sha256",
+            "operator-receipt.original",
+            receipt.as_str(),
+        ),
     ] {
-        fs::write(batch.join(name), name).unwrap();
-        manifest[field] = json!(sha256_hex(name.as_bytes()));
+        fs::write(batch.join(name), data).unwrap();
+        manifest[field] = json!(sha256_hex(data.as_bytes()));
     }
     fs::write(batch.join("manifest.json"), manifest.to_string()).unwrap();
-    harness
+}
+
+#[test]
+fn captured_drafting_run_cannot_review_its_own_batch() {
+    let harness = smoke_fixture("hyperagent-run-collision");
+    let mut config = harness.config(true);
+    let reviewer = config.reviewer.as_mut().unwrap();
+    reviewer.run_id = "drafting-thread".into();
+    reviewer.model_id = None;
+    let error = medsynth_validate::admit::run(&harness.opts(config, &sources_path())).unwrap_err();
+    assert!(error.contains("matches the captured Hyperagent drafting run"));
+}
+
+#[test]
+fn edited_shard_cannot_reuse_an_original_return() {
+    let harness = smoke_fixture("hyperagent-edited-shard");
+    let batch = harness.dir.join("batch");
+    let id = "hyperagent-mcq-0";
+    let shard = batch.join(format!("mcq/{id}.json"));
+    let mut edited: Value = serde_json::from_slice(&fs::read(&shard).unwrap()).unwrap();
+    edited["stem"]["text"] = json!("An edited question");
+    let raw = edited.to_string();
+    fs::write(shard, &raw).unwrap();
+    let sha = sha256_hex(raw.as_bytes());
+    let path = batch.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["id"] == id)
+        .unwrap()["sha256"] = json!(sha);
+    manifest["rights_envelopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["record_id"] == id)
+        .unwrap()["content_sha256"] = json!(sha);
+    fs::write(path, manifest.to_string()).unwrap();
+    let error = medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
+        .unwrap_err();
+    assert!(error.contains("shard differs from original returned row"));
 }

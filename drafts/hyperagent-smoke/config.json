@@ -29,7 +29,7 @@
   "teacher": {
     "pin_id": "hyperagent-deepseek-v4.1-flash",
     "prompt_version": "hyperagent-smoke-v1",
-    "max_prompt_tokens": 6000,
+    "max_prompt_tokens": 24000,
     "max_output_tokens": 1200,
     "exemplars_per_prompt": 1,
     "temperature": 0.2

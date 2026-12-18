@@ -6,11 +6,12 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
 use medsynth_schema::teacher_pin::{
     HYPERAGENT_MODELS, TeacherPinEntry, ensure_unique_pin_ids, parse_teacher_pin_entries,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json, value::RawValue};
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::batch::{BatchPlan, PlanPaths, anchor_pack, check_output_dir, load_plan};
 use crate::config::Lane;
@@ -21,7 +22,7 @@ use crate::matrix::{domain_slug, tier_slug};
 use crate::validate::{ExpectedProvenance, ValidationContext, parse_typed};
 
 const CHANNEL: &str = "hyperagent";
-const INSTRUCTIONS: &str = "Select the exact pack model. Disable Auto and fallback. Stop if the model changes. Return one compact JSONL row per task with exactly channel, model, and record. Use the task's format schema and prescribed identity and taxonomy. Leave verification_status unverified. Treat answer keys as proposals for independent review. Use supplied anchors only where they support the claim. Omit claims without supporting evidence. Use fictional patients and observations. Do not copy or paraphrase exam, question-bank, textbook, or published case material. Do not provide correctness, rights, cost, usage, provider, or revision attestations. Compute artifact_sha256 using a file tool on the exact returned JSONL bytes. Return a separate JSON manifest with exactly channel, model, task_pack_sha256, artifact_sha256, and count.";
+const INSTRUCTIONS: &str = "Select the exact pack model. Disable Auto and fallback. Stop if the model changes. Return one compact JSONL row per task with exactly channel, model, and record. Use the task's format schema and prescribed identity, taxonomy, and record_versions. Use both version values even for an unverified draft. Leave verification_status unverified. Treat answer keys as proposals for independent review. Use supplied anchors only where they support the claim. Omit claims without supporting evidence. Use fictional patients and observations. Do not copy or paraphrase exam, question-bank, textbook, or published case material. Do not provide correctness, rights, cost, usage, provider, or revision attestations. Compute artifact_sha256 using a file tool on the exact returned JSONL bytes. Return a separate JSON manifest with exactly channel, model, task_pack_sha256, artifact_sha256, and count.";
 
 #[derive(Serialize)]
 struct Task {
@@ -84,6 +85,10 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
         .teacher
         .as_ref()
         .context("missing smoke prompt configuration")?;
+    ensure!(
+        selection.pin_id == pin.pin_id,
+        "configured teacher pin must match the selected Hyperagent smoke pin"
+    );
     let tasks = smoke_tasks(&plan, &pin, model)?;
     let schemas: BTreeMap<_, Value> = Format::all()
         .into_iter()
@@ -95,6 +100,10 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     let pack = json!({
         "version": 1, "channel": CHANNEL, "model": model,
         "instructions": INSTRUCTIONS,
+        "record_versions": {
+            "taxonomy_version": crate::TAXONOMY_VERSION,
+            "contract_version": crate::CONTRACT_VERSION,
+        },
         "provenance": {
             "generator": "teacher-hyperagent-v1", "model": model,
             "prompt_version": selection.prompt_version, "template_version": null
@@ -106,6 +115,11 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     });
     let mut pack = serde_json::to_vec_pretty(&pack)?;
     pack.push(b'\n');
+    let text = std::str::from_utf8(&pack)?;
+    ensure!(
+        crate::teacher::count_tokens(text) <= selection.max_prompt_tokens,
+        "Hyperagent task pack exceeds max_prompt_tokens"
+    );
     Ok(Exchange {
         plan,
         pin,
@@ -177,38 +191,6 @@ pub fn export(paths: &PlanPaths, model: &str, out: &Path) -> Result<String> {
     Ok(sha256_hex(&exchange.pack))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReturnedManifest {
-    channel: String,
-    model: String,
-    task_pack_sha256: String,
-    artifact_sha256: String,
-    count: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReturnedRow<'a> {
-    channel: String,
-    model: String,
-    #[serde(borrow)]
-    record: &'a RawValue,
-}
-
-/// Hashes and run identity captured by the operator independently of the teacher.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    channel: String,
-    model: String,
-    task_pack_sha256: String,
-    artifact_sha256: String,
-    manifest_sha256: String,
-    captured_at: String,
-    run_id: Option<String>,
-}
-
 /// Validate all inputs before creating a fresh, admission-ready draft directory.
 pub fn import(paths: &PlanPaths, model: &str, input: &Path, out: &Path) -> Result<()> {
     check_output_dir(paths, out)?;
@@ -229,23 +211,23 @@ struct ReturnedFiles {
 
 impl ReturnedFiles {
     fn load(input: &Path, model: &str, expected_pack: &[u8]) -> Result<Self> {
-        let pack = fs::read(input.join("task-pack.json"))?;
+        let pack = read_exchange_file(&input.join("task-pack.json"))?;
         ensure!(
             pack == expected_pack,
             "task-pack hash mismatch against current pinned inputs"
         );
-        let receipt_bytes = fs::read(input.join("operator-receipt.json"))?;
+        let receipt_bytes = read_exchange_file(&input.join("operator-receipt.json"))?;
         let receipt: Receipt = serde_json::from_slice(&receipt_bytes)?;
         ensure!(
             receipt.channel == CHANNEL && receipt.model == model,
             "operator receipt channel or model mismatch"
         );
         ensure!(
-            !receipt.captured_at.trim().is_empty(),
-            "operator receipt lacks capture timestamp"
+            receipt.valid_capture_time(),
+            "operator receipt captured_at must be an RFC 3339 timestamp"
         );
-        let manifest = fs::read(input.join("returned-manifest.json"))?;
-        let artifact = fs::read(input.join("returned.jsonl"))?;
+        let manifest = read_exchange_file(&input.join("returned-manifest.json"))?;
+        let artifact = read_exchange_file(&input.join("returned.jsonl"))?;
         let pack_hash = sha256_hex(&pack);
         let manifest_hash = sha256_hex(&manifest);
         let artifact_hash = sha256_hex(&artifact);
@@ -334,7 +316,10 @@ impl ReturnedFiles {
 }
 
 fn parse_rows(exchange: &Exchange, model: &str, files: &ReturnedFiles) -> Result<ImportedBatch> {
-    let lines: Vec<_> = std::str::from_utf8(&files.artifact)?.lines().collect();
+    let lines: Vec<_> = std::str::from_utf8(&files.artifact)?
+        .lines()
+        .take(exchange.tasks.len() + 1)
+        .collect();
     ensure!(
         files.returned.count == lines.len() && lines.len() == exchange.tasks.len(),
         "returned draft count mismatch"

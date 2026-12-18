@@ -5,7 +5,10 @@
 //! sets like the gold seeds, a plain directory of records (`<format>.jsonl`
 //! shards or `<format>/*.json` files) with no manifest at all.
 
+use std::collections::BTreeMap;
 use std::fs;
+
+use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -118,6 +121,13 @@ impl Batch {
         let manifest = self.manifest.as_ref()?;
         (manifest["channel"] == "hyperagent").then_some(())?;
         manifest["model"].as_str()
+    }
+
+    pub(super) fn hyperagent_run_id(&self) -> Option<&str> {
+        self.hyperagent_model()?;
+        self.manifest.as_ref()?["run_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
     }
 
     pub fn has_manifest(&self) -> bool {
@@ -315,16 +325,88 @@ fn check_hyperagent_originals(
     if [known_model, expected_count, !mixed].contains(&false) {
         return Err("invalid or mixed Hyperagent smoke batch".to_owned());
     }
-    for (field, filename) in [
+    let originals = load_originals(dir, manifest)?;
+    check_return_metadata(manifest, model, &originals)?;
+    match_return_rows(records, model, &originals["artifact_sha256"])
+}
+
+fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
+    [
         ("task_pack_sha256", "task-pack.original"),
         ("artifact_sha256", "returned-jsonl.original"),
         ("returned_manifest_sha256", "returned-manifest.original"),
         ("operator_receipt_sha256", "operator-receipt.original"),
-    ] {
-        let original = fs::read(dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
+    ]
+    .into_iter()
+    .map(|(field, filename)| {
+        let original =
+            read_exchange_file(&dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
         if manifest[field].as_str() != Some(sha256_hex(&original).as_str()) {
             return Err(format!("{filename}: original digest differs from manifest"));
         }
+        Ok((field, original))
+    })
+    .collect()
+}
+
+fn check_return_metadata(
+    manifest: &Value,
+    model: &str,
+    originals: &BTreeMap<&str, Vec<u8>>,
+) -> Result<(), String> {
+    let receipt: Receipt = serde_json::from_slice(&originals["operator_receipt_sha256"])
+        .map_err(|e| format!("invalid original Hyperagent operator receipt: {e}"))?;
+    let returned: ReturnedManifest = serde_json::from_slice(&originals["returned_manifest_sha256"])
+        .map_err(|e| format!("invalid original Hyperagent returned manifest: {e}"))?;
+    let identity = [receipt.channel.as_str(), returned.channel.as_str()] == ["hyperagent"; 2];
+    let model_bound = [receipt.model.as_str(), returned.model.as_str()] == [model; 2];
+    let capture_bound =
+        receipt.valid_capture_time() && manifest["captured_at"] == receipt.captured_at;
+    let run_bound = manifest["run_id"].as_str() == receipt.run_id.as_deref();
+    if [identity, model_bound, capture_bound, run_bound].contains(&false) {
+        return Err(
+            "Hyperagent originals disagree with batch identity or capture metadata".to_owned(),
+        );
+    }
+    let receipt_matches = manifest["task_pack_sha256"] == receipt.task_pack_sha256
+        && manifest["artifact_sha256"] == receipt.artifact_sha256;
+    let return_matches = [returned.task_pack_sha256, returned.artifact_sha256]
+        == [receipt.task_pack_sha256, receipt.artifact_sha256];
+    if [receipt_matches, return_matches, returned.count == 6].contains(&false) {
+        return Err(
+            "Hyperagent receipt and returned manifest disagree with original hashes or count"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn match_return_rows(records: &[DraftRecord], model: &str, artifact: &[u8]) -> Result<(), String> {
+    let mut shards: BTreeMap<_, _> = records
+        .iter()
+        .map(|record| (record.record_id(), record.raw.as_str()))
+        .collect();
+    if shards.len() != records.len() {
+        return Err("duplicate Hyperagent shard record ID".to_owned());
+    }
+    let original =
+        std::str::from_utf8(artifact).map_err(|e| format!("invalid Hyperagent JSONL: {e}"))?;
+    for line in original.lines() {
+        let row: ReturnedRow = serde_json::from_str(line)
+            .map_err(|e| format!("invalid original Hyperagent row: {e}"))?;
+        if [row.channel.as_str(), row.model.as_str()] != ["hyperagent", model] {
+            return Err("original Hyperagent row has the wrong channel or model".to_owned());
+        }
+        let raw = row.record.get();
+        let record: Value = serde_json::from_str(raw)
+            .map_err(|e| format!("invalid original Hyperagent record: {e}"))?;
+        let matched = record["id"].as_str().and_then(|id| shards.remove(id));
+        if matched != Some(raw) {
+            return Err("Hyperagent shard differs from original returned row".to_owned());
+        }
+    }
+    if !shards.is_empty() {
+        return Err("Hyperagent shard is missing from the original return".to_owned());
     }
     Ok(())
 }

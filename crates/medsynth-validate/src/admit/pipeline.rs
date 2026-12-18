@@ -318,6 +318,18 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// Fail-closed pin checks need the batch's shape — which semantic stages
 /// will actually fire.
 fn check_batch_pins(batch: &Batch, config: &RunConfig) -> Result<(), String> {
+    if let Some(drafter) = batch.hyperagent_run_id() {
+        let checkers = [
+            config.solver.as_ref().map(|pin| pin.run_id.as_str()),
+            config.verifier.as_ref().map(|pin| pin.run_id.as_str()),
+            config.reviewer.as_ref().map(|pin| pin.run_id.as_str()),
+        ];
+        if checkers.contains(&Some(drafter)) {
+            return Err(
+                "independent checker run matches the captured Hyperagent drafting run".to_owned(),
+            );
+        }
+    }
     let needs_solver = batch
         .records
         .iter()

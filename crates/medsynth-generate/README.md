@@ -199,8 +199,8 @@ cargo run --locked -p medsynth-generate -- hyperagent-export \
 ```
 
 The pack defines two MCQs, two case vignettes, and two tutoring drafts, with
-assigned IDs, schemas, source points, and a per-record output budget. The
-command prints the pack's SHA-256. Use the pack in one direct Hyperagent run
+assigned IDs, required record versions, schemas, source points, and a per-record output budget. The
+command prints the pack's SHA-256. In the smoke config, `max_prompt_tokens` limits the entire serialized pack. Use the pack in one direct Hyperagent run
 with the specified picker label. Stop the run if Auto or fallback takes over.
 Supply the printed pack digest as an input to the run.
 
@@ -212,7 +212,7 @@ and its native schema `record`. The returned manifest contains `channel`,
 Independently capture `operator-receipt.json` in the exchange directory.
 Record the observed `channel` and exact picker `model`, the
 `task_pack_sha256`, `artifact_sha256`, and `manifest_sha256` from the
-original file bytes, and an ISO 8601 `captured_at` timestamp. Include
+original file bytes, and an RFC 3339 `captured_at` timestamp. Include
 `run_id` when Hyperagent exposes a run or thread ID. Use `sha256sum` for
 the file digests. The operator receipt and the returned manifest both bind
 the artifact to the exported pack.

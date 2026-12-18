@@ -136,6 +136,8 @@ fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
             })
             .unwrap();
         record["id"] = task["id"].clone();
+        record["taxonomy_version"] = pack["record_versions"]["taxonomy_version"].clone();
+        record["contract_version"] = pack["record_versions"]["contract_version"].clone();
         record["provenance"] = pack["provenance"].clone();
         record["verification_status"] = json!("unverified");
         rows.push(json!({ "channel": "hyperagent", "model": MODEL, "record": record }).to_string());
@@ -156,4 +158,57 @@ fn assert_originals_preserved(dir: &Path, good: &Path, original_rows: &str) {
     assert_eq!(local["records"].as_array().unwrap().len(), 6);
     assert_eq!(local["rights_envelopes"].as_array().unwrap().len(), 6);
     assert!(!local["anchor_receipts"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn export_checks_pin_and_pack_budget() {
+    let root = workspace_root();
+    let default = root.join("drafts/hyperagent-smoke/config.json");
+    let temp = TempDir::new("pack-limits");
+    let mut config = common::read_json(&default);
+    let out = temp.path().join("pack.json");
+    for (field, value, expected) in [
+        (
+            "pin_id",
+            json!("deepseek-v4.1-flash-openrouter"),
+            "configured teacher pin",
+        ),
+        ("max_prompt_tokens", json!(1), "exceeds max_prompt_tokens"),
+    ] {
+        let old = std::mem::replace(&mut config["teacher"][field], value);
+        let paths = plan_paths(&common::write_config(&temp, &config));
+        let error = export(&paths, MODEL, &out).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error:#}");
+        assert!(!out.exists());
+        config["teacher"][field] = old;
+    }
+}
+
+#[test]
+fn import_bounds_artifact_and_checks_operator_timestamp() {
+    use medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES;
+
+    let root = workspace_root();
+    let paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
+    let temp = TempDir::new("artifact-limits");
+    let dir = temp.path();
+    let out = dir.join("batch");
+    let digest = export(&paths, MODEL, &dir.join("task-pack.json")).unwrap();
+    files(dir, &digest, "", &json!({}));
+    let receipt_path = dir.join("operator-receipt.json");
+    let mut receipt = common::read_json(&receipt_path);
+    receipt["captured_at"] = json!("unknown");
+    fs::write(&receipt_path, receipt.to_string()).unwrap();
+    let error = import(&paths, MODEL, dir, &out).unwrap_err();
+    assert!(error.to_string().contains("RFC 3339"));
+    files(dir, &digest, "", &json!({}));
+    fs::File::options()
+        .write(true)
+        .open(dir.join("returned.jsonl"))
+        .unwrap()
+        .set_len(MAX_EXCHANGE_BYTES + 1)
+        .unwrap();
+    let error = import(&paths, MODEL, dir, &out).unwrap_err();
+    assert!(error.to_string().contains("exchange byte limit"));
+    assert!(!out.exists());
 }
