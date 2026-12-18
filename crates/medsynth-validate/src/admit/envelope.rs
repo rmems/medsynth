@@ -155,10 +155,26 @@ fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdi
     let Some(entry) = ctx.batch.record_entry(&id) else {
         return Verdict::reject("Hyperagent draft missing manifest entry");
     };
-    let provenance = &record.value["provenance"];
+    if let Some(reason) =
+        hyperagent_identity_error(model, entry, envelope, &record.value["provenance"])
+    {
+        return Verdict::reject(reason);
+    }
+    if !ctx.batch.has_anchor_receipts() {
+        return Verdict::reject("Hyperagent batch is missing anchor receipts");
+    }
+    check_hyperagent_pin(ctx, record, envelope, model)
+}
+
+fn hyperagent_identity_error(
+    model: &str,
+    entry: &Value,
+    envelope: &Value,
+    provenance: &Value,
+) -> Option<&'static str> {
     let channels = [&entry["channel"], &envelope["channel"], &envelope["route"]];
     if channels.iter().any(|value| *value != "hyperagent") {
-        return Verdict::reject("Hyperagent channel mismatch");
+        return Some("Hyperagent channel mismatch");
     }
     let models = [
         &entry["model"],
@@ -167,15 +183,12 @@ fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdi
         &provenance["model"],
     ];
     if models.iter().any(|value| *value != model) {
-        return Verdict::reject("Hyperagent model mismatch");
+        return Some("Hyperagent model mismatch");
     }
     if provenance["generator"] != "teacher-hyperagent-v1" {
-        return Verdict::reject("Hyperagent generator mismatch");
+        return Some("Hyperagent generator mismatch");
     }
-    if !ctx.batch.has_anchor_receipts() {
-        return Verdict::reject("Hyperagent batch is missing anchor receipts");
-    }
-    check_hyperagent_pin(ctx, record, envelope, model)
+    None
 }
 
 fn check_hyperagent_pin(ctx: &Ctx, record: &DraftRecord, envelope: &Value, model: &str) -> Verdict {

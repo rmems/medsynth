@@ -183,15 +183,24 @@ pub const HYPERAGENT_MODELS: &[&str] = &[
 impl TeacherPinEntry {
     /// Bind the smoke authorization to the exact channel and picker label.
     pub fn permits_hyperagent_smoke(&self, model: &str) -> bool {
-        HYPERAGENT_MODELS.contains(&model)
-            && self.field("route") == Some("hyperagent")
-            && self.field("variant") == Some(model)
-            && self
-                .field("smoke_approval")
-                .is_some_and(|url| url.starts_with("https://"))
-            && self
-                .field("release_blocker")
-                .is_some_and(|text| !text.is_empty())
+        let selected_model = self.field("variant") == Some(model);
+        let direct_channel = self.field("route") == Some("hyperagent");
+        let roster_model = HYPERAGENT_MODELS.contains(&model);
+        let documented_approval = self
+            .field("smoke_approval")
+            .is_some_and(|url| url.starts_with("https://"));
+        let documented_blocker = self
+            .field("release_blocker")
+            .is_some_and(|text| !text.is_empty());
+        [
+            selected_model,
+            direct_channel,
+            roster_model,
+            documented_approval,
+            documented_blocker,
+        ]
+        .into_iter()
+        .all(|condition| condition)
     }
 }
 

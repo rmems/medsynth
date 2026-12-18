@@ -72,18 +72,7 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
     files(dir, &digest, &original_rows, &manifest);
     let good = dir.join("good");
     import(&paths, MODEL, dir, &good).unwrap();
-    assert_eq!(
-        fs::read(good.join("returned-jsonl.original")).unwrap(),
-        original_rows.as_bytes()
-    );
-    assert_eq!(
-        fs::read(good.join("returned-manifest.original")).unwrap(),
-        fs::read(dir.join("returned-manifest.json")).unwrap()
-    );
-    let local = common::read_json(&good.join("manifest.json"));
-    assert_eq!(local["records"].as_array().unwrap().len(), 6);
-    assert_eq!(local["rights_envelopes"].as_array().unwrap().len(), 6);
-    assert!(!local["anchor_receipts"].as_array().unwrap().is_empty());
+    assert_originals_preserved(dir, &good, &original_rows);
 
     let bad = dir.join("bad");
     let reject = |reason: &str| {
@@ -152,4 +141,19 @@ fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
         rows.push(json!({ "channel": "hyperagent", "model": MODEL, "record": record }).to_string());
     }
     rows
+}
+
+fn assert_originals_preserved(dir: &Path, good: &Path, original_rows: &str) {
+    assert_eq!(
+        fs::read(good.join("returned-jsonl.original")).unwrap(),
+        original_rows.as_bytes()
+    );
+    assert_eq!(
+        fs::read(good.join("returned-manifest.original")).unwrap(),
+        fs::read(dir.join("returned-manifest.json")).unwrap()
+    );
+    let local = common::read_json(&good.join("manifest.json"));
+    assert_eq!(local["records"].as_array().unwrap().len(), 6);
+    assert_eq!(local["rights_envelopes"].as_array().unwrap().len(), 6);
+    assert!(!local["anchor_receipts"].as_array().unwrap().is_empty());
 }
