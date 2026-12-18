@@ -32,6 +32,41 @@ enum Command {
     Matrix(MatrixArgs),
     /// List procedural template ids.
     Templates,
+    /// List exact Hyperagent model labels.
+    HyperagentModels,
+    /// Export a bounded direct-Hyperagent smoke task pack.
+    HyperagentExport(HyperagentArgs),
+    /// Import original direct-Hyperagent smoke artifacts.
+    HyperagentImport {
+        #[command(flatten)]
+        args: HyperagentArgs,
+        #[arg(long)]
+        input: PathBuf,
+    },
+}
+
+#[derive(clap::Args)]
+struct HyperagentArgs {
+    #[arg(long)]
+    model: String,
+    #[arg(long, default_value = "drafts/hyperagent-smoke/config.json")]
+    config: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+impl HyperagentArgs {
+    fn paths(&self) -> PlanPaths {
+        PlanPaths {
+            config: self.config.clone(),
+            taxonomy: "docs/taxonomy.md".into(),
+            sources: "docs/sources.json".into(),
+            teachers: "docs/teachers.md".into(),
+            schemas: "schemas".into(),
+            gold: "data/gold".into(),
+            data: "data".into(),
+        }
+    }
 }
 
 #[derive(clap::Args)]
@@ -104,6 +139,21 @@ fn run() -> Result<()> {
         Command::Run(args) => run_batch(*args),
         Command::CheckPin(args) => check_pin(args),
         Command::Matrix(args) => show_matrix(args),
+        Command::HyperagentModels => {
+            for model in medsynth_schema::teacher_pin::HYPERAGENT_MODELS {
+                println!("{model}");
+            }
+            Ok(())
+        }
+        Command::HyperagentExport(args) => {
+            let digest =
+                medsynth_generate::hyperagent::export(&args.paths(), &args.model, &args.out)?;
+            println!("{digest}");
+            Ok(())
+        }
+        Command::HyperagentImport { args, input } => {
+            medsynth_generate::hyperagent::import(&args.paths(), &args.model, &input, &args.out)
+        }
         Command::Templates => {
             for id in procedural::template_ids() {
                 println!("{id}");

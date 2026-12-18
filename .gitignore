@@ -16,3 +16,7 @@
 .qlty/out
 .qlty/results
 .qlty/plugin_cachedir
+
+!/drafts/hyperagent-smoke
+/drafts/hyperagent-smoke/*
+!/drafts/hyperagent-smoke/config.json

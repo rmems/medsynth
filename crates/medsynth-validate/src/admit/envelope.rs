@@ -26,6 +26,13 @@ pub(super) fn intake_teacher(ctx: &Ctx, record: &DraftRecord) -> Verdict {
     let Some(envelope) = ctx.batch.rights_envelope(&id) else {
         return Verdict::reject("teacher-lane draft has no rights envelope in the manifest");
     };
+    if ctx.batch.hyperagent_model().is_some()
+        || envelope["route"] == "hyperagent"
+        || envelope["channel"] == "hyperagent"
+        || record.value["provenance"]["generator"] == "teacher-hyperagent-v1"
+    {
+        return intake_hyperagent(ctx, record, envelope);
+    }
     let missing: Vec<&str> = ENVELOPE_FIELDS
         .iter()
         .copied()
@@ -133,4 +140,40 @@ fn procedural_entry(entry: Option<&Value>) -> Option<Verdict> {
     (!ok).then(|| {
         Verdict::reject("procedural-lane manifest entry lacks its seed or template generator")
     })
+}
+
+fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdict {
+    let Some(model) = ctx.batch.hyperagent_model() else {
+        return Verdict::reject("Hyperagent draft requires a dedicated single-model batch");
+    };
+    let id = record.record_id();
+    let Some(entry) = ctx.batch.record_entry(&id) else {
+        return Verdict::reject("Hyperagent draft missing manifest entry");
+    };
+    if entry["channel"] != "hyperagent"
+        || envelope["channel"] != "hyperagent"
+        || envelope["route"] != "hyperagent"
+        || entry["model"] != model
+        || envelope["model_id"] != model
+        || envelope["teacher_variant"] != model
+        || record.value["provenance"]["model"] != model
+        || record.value["provenance"]["generator"] != "teacher-hyperagent-v1"
+        || !ctx.batch.has_anchor_receipts()
+    {
+        return Verdict::reject("Hyperagent channel, model or anchor receipt mismatch");
+    }
+    if let Some(reason) =
+        envelope_consistent(record, envelope).or_else(|| trusted_pin_consistent(ctx, envelope))
+    {
+        return Verdict::reject(reason);
+    }
+    let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
+    if ctx
+        .teacher_registry
+        .get(pin_id)
+        .is_none_or(|pin| !pin.entry.permits_hyperagent_smoke(model))
+    {
+        return Verdict::reject("missing trusted model-specific Hyperagent smoke approval");
+    }
+    Verdict::Pass
 }

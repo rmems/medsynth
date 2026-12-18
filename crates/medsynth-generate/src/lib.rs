@@ -31,6 +31,7 @@ pub mod error;
 pub mod format;
 pub mod gold;
 pub mod hash;
+pub mod hyperagent;
 pub mod manifest;
 pub mod matrix;
 pub mod procedural;

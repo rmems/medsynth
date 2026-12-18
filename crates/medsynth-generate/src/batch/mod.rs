@@ -643,3 +643,7 @@ fn accumulate(totals: &mut Totals, report: &CellReport) {
     totals.produced += report.produced;
     totals.dropped += report.dropped;
 }
+
+pub(crate) fn smoke_budget_allows(plan: &BatchPlan, cell: &TargetCell) -> bool {
+    Budget::for_cell(plan, cell).dispatch == cell.count
+}

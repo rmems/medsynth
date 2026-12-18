@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::Format;
 
-use super::hash::{normalize_newlines, sha256_str};
+use super::hash::{normalize_newlines, sha256_hex, sha256_str};
 
 /// One parsed record in the batch.
 #[derive(Debug)]
@@ -83,6 +83,8 @@ impl Batch {
             records.extend(load_record_file(&file, &rel)?);
         }
 
+        check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
+
         let batch_id = manifest
             .as_ref()
             .and_then(|m| m["batch_id"].as_str())
@@ -110,6 +112,12 @@ impl Batch {
             records,
             manifest,
         })
+    }
+
+    pub(super) fn hyperagent_model(&self) -> Option<&str> {
+        let manifest = self.manifest.as_ref()?;
+        (manifest["channel"] == "hyperagent").then_some(())?;
+        manifest["model"].as_str()
     }
 
     pub fn has_manifest(&self) -> bool {
@@ -284,6 +292,38 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
             if is_record {
                 out.push(path);
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_hyperagent_originals(
+    dir: &Path,
+    manifest: Option<&Value>,
+    records: &[DraftRecord],
+) -> Result<(), String> {
+    let Some(manifest) = manifest.filter(|m| m["channel"] == "hyperagent") else {
+        return Ok(());
+    };
+    let model = manifest["model"].as_str().unwrap_or_default();
+    if !medsynth_schema::teacher_pin::HYPERAGENT_MODELS.contains(&model)
+        || records.len() != 6
+        || records.iter().any(|record| {
+            record.value["provenance"]["model"] != model
+                || record.value["provenance"]["generator"] != "teacher-hyperagent-v1"
+        })
+    {
+        return Err("invalid or mixed Hyperagent smoke batch".to_owned());
+    }
+    for (field, filename) in [
+        ("task_pack_sha256", "task-pack.original"),
+        ("artifact_sha256", "returned-jsonl.original"),
+        ("returned_manifest_sha256", "returned-manifest.original"),
+        ("operator_receipt_sha256", "operator-receipt.original"),
+    ] {
+        let original = fs::read(dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
+        if manifest[field].as_str() != Some(sha256_hex(&original).as_str()) {
+            return Err(format!("{filename}: original digest differs from manifest"));
         }
     }
     Ok(())

@@ -19,7 +19,7 @@ use super::fulfill::Fulfillment;
 use super::outputs::{display, write_admitted, write_json};
 use super::published::published_record_ids;
 use super::registry::SourceRegistry;
-use super::review::run_review;
+use super::review::{hold, run_review};
 use super::teachers::TeacherPinRegistry;
 
 /// A pipeline stage, in execution order.
@@ -208,6 +208,22 @@ pub fn run(opts: &AdmissionOptions) -> Result<AdmissionReport, String> {
 
     // Stage 5: batch-level review sample over records that cleared 0–4.
     let review = run_review(&ctx, &mut results)?;
+
+    if batch.hyperagent_model().is_some() {
+        for eval in results
+            .iter_mut()
+            .filter(|eval| eval.outcome == Outcome::Admitted)
+        {
+            let blocker = batch
+                .rights_envelope(&eval.outcome_record.record_id)
+                .and_then(|envelope| envelope["pin_id"].as_str())
+                .and_then(|id| teacher_registry.get(id))
+                .and_then(|pin| pin.entry.field("release_blocker"))
+                .unwrap_or("Hyperagent release approval is unresolved");
+            hold(eval, blocker);
+            eval.outcome_record.status = "anchor-checked".to_owned();
+        }
+    }
 
     let (outcomes, admitted) = collect_outcomes(&results, &batch);
     let admitted_shards = write_admitted(&opts.data_dir, &batch.batch_id, &admitted, &opts.config)?;
