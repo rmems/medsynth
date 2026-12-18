@@ -172,8 +172,12 @@ fn write_originals_with_pin(
     artifact: &[u8],
     pin_hash: &str,
 ) {
-    let pack =
-        json!({"channel": "hyperagent", "model": MODEL, "pin_entry_sha256": pin_hash}).to_string();
+    let sources_sha256 = sha256_hex(&fs::read(sources_path()).unwrap());
+    let pack = json!({
+        "channel": "hyperagent", "model": MODEL,
+        "pin_entry_sha256": pin_hash, "sources_sha256": sources_sha256,
+    })
+    .to_string();
     let pack_hash = sha256_hex(pack.as_bytes());
     let artifact_hash = sha256_hex(artifact);
     let time = "2026-12-17T00:00:00Z";
@@ -286,4 +290,35 @@ fn rights_envelope_pin_must_match_the_exported_pack() {
     let result = outcome(&report, "hyperagent-mcq-0");
     assert_eq!((result.outcome, result.stage), (Outcome::Rejected, Some(0)));
     assert!(result.reasons[0].contains("pin differs from the exported pack"));
+}
+
+#[test]
+fn rewritten_anchor_receipts_cannot_replace_the_exported_registry_snapshot() {
+    let mut harness = smoke_fixture("hyperagent-registry-drift");
+    harness.index();
+    let path = harness.dir.join("sources-edited.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(sources_path()).unwrap()).unwrap();
+    let first = &mut registry["sources"][0];
+    let source_id = first["source_id"].as_str().unwrap().to_owned();
+    first["title"] = json!("Changed source title");
+    let edited_entry_hash = sha256_hex(first.to_string().as_bytes());
+    fs::write(&path, registry.to_string()).unwrap();
+
+    let manifest_path = harness.dir.join("batch/manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    for receipt in manifest["anchor_receipts"].as_array_mut().unwrap() {
+        if receipt["source_id"] == source_id {
+            receipt["registry_entry_sha256"] = json!(edited_entry_hash);
+        }
+    }
+    fs::write(manifest_path, manifest.to_string()).unwrap();
+
+    let opts = harness.opts(harness.config(true), &path);
+    let report = harness.settle(&opts, &Overrides::default());
+    let held = outcome(&report, "hyperagent-mcq-0");
+    assert_eq!((held.outcome, held.stage), (Outcome::Held, Some(3)));
+    assert!(
+        held.reasons[0].contains("source registry differs from the exported Hyperagent task pack")
+    );
+    assert!(report.review.results.is_empty());
 }

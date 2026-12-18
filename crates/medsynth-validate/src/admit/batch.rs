@@ -59,7 +59,13 @@ pub struct Batch {
     pub batch_id: String,
     pub records: Vec<DraftRecord>,
     manifest: Option<Value>,
-    pub(super) hyperagent_pack_pin_sha256: Option<String>,
+    pub(super) hyperagent_pack: Option<HyperagentPackPins>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct HyperagentPackPins {
+    pub(super) pin_entry_sha256: String,
+    pub(super) sources_sha256: String,
 }
 
 impl Batch {
@@ -87,8 +93,7 @@ impl Batch {
             records.extend(load_record_file(&file, &rel)?);
         }
 
-        let hyperagent_pack_pin_sha256 =
-            check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
+        let hyperagent_pack = check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
 
         let batch_id = manifest
             .as_ref()
@@ -116,7 +121,7 @@ impl Batch {
             batch_id,
             records,
             manifest,
-            hyperagent_pack_pin_sha256,
+            hyperagent_pack,
         })
     }
 
@@ -314,7 +319,7 @@ fn check_hyperagent_originals(
     dir: &Path,
     manifest: Option<&Value>,
     records: &[DraftRecord],
-) -> Result<Option<String>, String> {
+) -> Result<Option<HyperagentPackPins>, String> {
     let Some(manifest) = manifest.filter(|m| m["channel"] == "hyperagent") else {
         return Ok(None);
     };
@@ -331,13 +336,9 @@ fn check_hyperagent_originals(
     let originals = load_originals(dir, manifest)?;
     check_return_metadata(manifest, model, &originals)?;
     match_return_rows(records, model, &originals["artifact_sha256"])?;
-    let pack: Value = serde_json::from_slice(&originals["task_pack_sha256"])
-        .map_err(|e| format!("invalid original Hyperagent task pack: {e}"))?;
-    let pin = pack["pin_entry_sha256"]
-        .as_str()
-        .filter(|sha| sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or("original Hyperagent task pack is missing its teacher pin digest")?;
-    Ok(Some(pin.to_owned()))
+    let pins = serde_json::from_slice(&originals["task_pack_sha256"])
+        .map_err(|e| format!("invalid pins in original Hyperagent task pack: {e}"))?;
+    Ok(Some(pins))
 }
 
 fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
