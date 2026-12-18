@@ -47,7 +47,9 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
     let mut config = harness.config(true);
     config.sample_rate = 1.0;
     let mut same_family = config.clone();
-    same_family.solver.as_mut().unwrap().model_id = "deepseek/deepseek-v4.1-flash-1017".into();
+    let solver = same_family.solver.as_mut().unwrap();
+    solver.model_id = "flash-1017".into();
+    solver.pin_id = Some("deepseek-v4.1-flash-openrouter".into());
     let same_family_opts = harness.opts(same_family, &sources_path());
     let report = medsynth_validate::admit::run(&same_family_opts).unwrap();
     let non_independent = outcome(&report, "hyperagent-mcq-0");
@@ -159,8 +161,19 @@ fn smoke_fixture(name: &str) -> Harness {
     harness
 }
 
-fn write_originals(batch: &std::path::Path, mut manifest: Value, artifact: &str) {
-    let pack = r#"{"channel":"hyperagent","model":"DeepSeek V4.1 Flash"}"#;
+fn write_originals(batch: &std::path::Path, manifest: Value, artifact: &str) {
+    let pin_hash = teacher_pin_entry_sha256(teacher_pin_entry(PIN));
+    write_originals_with_pin(batch, manifest, artifact, &pin_hash);
+}
+
+fn write_originals_with_pin(
+    batch: &std::path::Path,
+    mut manifest: Value,
+    artifact: &str,
+    pin_hash: &str,
+) {
+    let pack =
+        json!({"channel": "hyperagent", "model": MODEL, "pin_entry_sha256": pin_hash}).to_string();
     let pack_hash = sha256_hex(pack.as_bytes());
     let artifact_hash = sha256_hex(artifact.as_bytes());
     let time = "2026-12-17T00:00:00Z";
@@ -178,7 +191,7 @@ fn write_originals(batch: &std::path::Path, mut manifest: Value, artifact: &str)
     manifest["run_id"] = json!("drafting-thread");
     manifest["captured_at"] = json!(time);
     for (field, name, data) in [
-        ("task_pack_sha256", "task-pack.original", pack),
+        ("task_pack_sha256", "task-pack.original", pack.as_str()),
         ("artifact_sha256", "returned-jsonl.original", artifact),
         (
             "returned_manifest_sha256",
@@ -237,4 +250,40 @@ fn edited_shard_cannot_reuse_an_original_return() {
     let error = medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
         .unwrap_err();
     assert!(error.contains("shard differs from original returned row"));
+}
+
+#[test]
+fn returned_manifest_bytes_must_match_the_operator_receipt() {
+    let harness = smoke_fixture("hyperagent-receipt-manifest-mismatch");
+    let batch = harness.dir.join("batch");
+    let original = batch.join("returned-manifest.original");
+    let mut bytes = fs::read(&original).unwrap();
+    bytes.push(b'\n');
+    fs::write(original, &bytes).unwrap();
+    let path = batch.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["returned_manifest_sha256"] = json!(sha256_hex(&bytes));
+    fs::write(path, manifest.to_string()).unwrap();
+    let error = medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
+        .unwrap_err();
+    assert!(
+        error.contains("receipt and returned manifest disagree"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rights_envelope_pin_must_match_the_exported_pack() {
+    let harness = smoke_fixture("hyperagent-pin-mismatch");
+    let batch = harness.dir.join("batch");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(batch.join("manifest.json")).unwrap()).unwrap();
+    let artifact = fs::read_to_string(batch.join("returned-jsonl.original")).unwrap();
+    write_originals_with_pin(&batch, manifest, &artifact, &"0".repeat(64));
+    let report =
+        medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
+            .unwrap();
+    let result = outcome(&report, "hyperagent-mcq-0");
+    assert_eq!((result.outcome, result.stage), (Outcome::Rejected, Some(0)));
+    assert!(result.reasons[0].contains("pin differs from the exported pack"));
 }

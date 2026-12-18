@@ -197,6 +197,9 @@ fn check_hyperagent_pin(ctx: &Ctx, record: &DraftRecord, envelope: &Value, model
     {
         return Verdict::reject(reason);
     }
+    if envelope["pin_entry_sha256"].as_str() != ctx.batch.hyperagent_pack_pin_sha256.as_deref() {
+        return Verdict::reject("Hyperagent rights envelope pin differs from the exported pack");
+    }
     let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
     if ctx
         .teacher_registry

@@ -212,3 +212,23 @@ fn import_bounds_artifact_and_checks_operator_timestamp() {
     assert!(error.to_string().contains("exchange byte limit"));
     assert!(!out.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn output_parent_symlink_cannot_redirect_into_protected_data() {
+    let root = workspace_root();
+    let mut paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
+    let temp = TempDir::new("linked-output");
+    let drafts = temp.path().join("drafts");
+    paths.data = temp.path().join("data");
+    let protected = paths.data.join("gold");
+    fs::create_dir_all(protected.join("near-miss")).unwrap();
+    fs::create_dir(&drafts).unwrap();
+    std::os::unix::fs::symlink(protected.join("near-miss"), drafts.join("link")).unwrap();
+    let redirected = drafts.join("link/../smoke");
+    let export_error = export(&paths, MODEL, &redirected).unwrap_err();
+    let import_error = import(&paths, MODEL, &drafts, &redirected).unwrap_err();
+    assert!(export_error.to_string().contains("refusing to write"));
+    assert!(import_error.to_string().contains("refusing to write"));
+    assert!(!protected.join("smoke").exists());
+}

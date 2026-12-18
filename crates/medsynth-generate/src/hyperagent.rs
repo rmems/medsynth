@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
@@ -179,9 +179,25 @@ fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<V
     Ok(tasks)
 }
 
+fn resolved_output(paths: &PlanPaths, out: &Path) -> Result<PathBuf> {
+    let name = out
+        .file_name()
+        .context("Hyperagent output must name a new file or directory")?;
+    let parent = out
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .context("Hyperagent output requires an existing parent")?;
+    let resolved = parent.join(name);
+    check_output_dir(paths, &resolved)?;
+    Ok(resolved)
+}
+
 /// Write a task pack once and return its exact-byte SHA-256.
 pub fn export(paths: &PlanPaths, model: &str, out: &Path) -> Result<String> {
-    check_output_dir(paths, out)?;
+    let out = resolved_output(paths, out)?;
     let exchange = exchange(paths, model)?;
     fs::OpenOptions::new()
         .write(true)
@@ -193,11 +209,11 @@ pub fn export(paths: &PlanPaths, model: &str, out: &Path) -> Result<String> {
 
 /// Validate all inputs before creating a fresh, admission-ready draft directory.
 pub fn import(paths: &PlanPaths, model: &str, input: &Path, out: &Path) -> Result<()> {
-    check_output_dir(paths, out)?;
+    let out = resolved_output(paths, out)?;
     let exchange = exchange(paths, model)?;
     let files = ReturnedFiles::load(input, model, &exchange.pack)?;
     let batch = parse_rows(&exchange, model, &files)?;
-    files.write_batch(out, batch)
+    files.write_batch(&out, batch)
 }
 
 struct ReturnedFiles {
