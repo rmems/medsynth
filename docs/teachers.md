@@ -175,3 +175,35 @@ harness writes `<sha256(response-json)> <sha256(session-json)>` to
 a stale session. A missing, malformed, or unbound session record is treated as
 absent and fails closed at the rights-envelope gate. Direct (non-Hermes)
 teacher routes ignore these sidecars entirely.
+
+## Direct Hyperagent smoke (RM-2523)
+
+The owner recorded the picker roster on 2026-12-17. The display labels below identify
+the selected model for a batch. A display label is discovery evidence.
+
+| Display label | Evidence for MedSynth |
+| --- | --- |
+| DeepSeek V4.1 Flash 1214 | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| DeepSeek V4.1 Flash | Written Hyperagent approval mapped below for the smoke. Missing exact checkpoint, serving-provider evidence and applicable hosted-output terms review for release. |
+| DeepSeek V4 Pro | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| DeepSeek V4 Flash | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| Kimi K3.1 Pro | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| Kimi K3 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| Kimi K2.6 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
+| Mistral Large 4 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
+
+### Pin: Direct Hyperagent DeepSeek V4.1 Flash smoke
+
+- **pin_id:** `hyperagent-deepseek-v4.1-flash`
+- **variant:** `DeepSeek V4.1 Flash`
+- **route:** `hyperagent`
+- **smoke_approval:** https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7429344524
+- **release_blocker:** Missing independently verified checkpoint revision, serving provider and applicable hosted-output terms review for training and redistribution.
+
+Hyperagent's [2026-10-13 reply](https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7157635939)
+named DeepSeek V4.1 Flash in the owner's request. Its
+[2026-11-30 reply](https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7429344524)
+covered MedSynth and principally DeepSeek V4.1 Flash, subject to content monitors
+and manual review of flagged use. The owner confirmed the mapping in RM-2523
+on 2026-12-16. The pin supports the bounded smoke workflow. Training and
+redistribution require resolution of the release blocker.

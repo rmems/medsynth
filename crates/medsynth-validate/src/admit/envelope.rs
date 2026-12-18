@@ -26,6 +26,18 @@ pub(super) fn intake_teacher(ctx: &Ctx, record: &DraftRecord) -> Verdict {
     let Some(envelope) = ctx.batch.rights_envelope(&id) else {
         return Verdict::reject("teacher-lane draft has no rights envelope in the manifest");
     };
+    let direct = ["route", "channel"]
+        .iter()
+        .any(|field| envelope[field] == "hyperagent");
+    let direct_record = record.value["provenance"]["generator"] == "teacher-hyperagent-v1";
+    let direct_batch = ctx.batch.hyperagent_model().is_some();
+    if [direct, direct_record, direct_batch].contains(&true) {
+        return intake_hyperagent(ctx, record, envelope);
+    }
+    intake_recorded_teacher(ctx, record, envelope)
+}
+
+fn intake_recorded_teacher(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdict {
     let missing: Vec<&str> = ENVELOPE_FIELDS
         .iter()
         .copied()
@@ -133,4 +145,74 @@ fn procedural_entry(entry: Option<&Value>) -> Option<Verdict> {
     (!ok).then(|| {
         Verdict::reject("procedural-lane manifest entry lacks its seed or template generator")
     })
+}
+
+fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdict {
+    let Some(model) = ctx.batch.hyperagent_model() else {
+        return Verdict::reject("Hyperagent draft requires a dedicated single-model batch");
+    };
+    let id = record.record_id();
+    let Some(entry) = ctx.batch.record_entry(&id) else {
+        return Verdict::reject("Hyperagent draft missing manifest entry");
+    };
+    if let Some(reason) =
+        hyperagent_identity_error(model, entry, envelope, &record.value["provenance"])
+    {
+        return Verdict::reject(reason);
+    }
+    if !ctx.batch.has_anchor_receipts() {
+        return Verdict::reject("Hyperagent batch is missing anchor receipts");
+    }
+    check_hyperagent_pin(ctx, record, envelope, model)
+}
+
+fn hyperagent_identity_error(
+    model: &str,
+    entry: &Value,
+    envelope: &Value,
+    provenance: &Value,
+) -> Option<&'static str> {
+    let channels = [&entry["channel"], &envelope["channel"], &envelope["route"]];
+    if channels.iter().any(|value| *value != "hyperagent") {
+        return Some("Hyperagent channel mismatch");
+    }
+    let models = [
+        &entry["model"],
+        &envelope["model_id"],
+        &envelope["teacher_variant"],
+        &provenance["model"],
+    ];
+    if models.iter().any(|value| *value != model) {
+        return Some("Hyperagent model mismatch");
+    }
+    if provenance["generator"] != "teacher-hyperagent-v1" {
+        return Some("Hyperagent generator mismatch");
+    }
+    None
+}
+
+fn check_hyperagent_pin(ctx: &Ctx, record: &DraftRecord, envelope: &Value, model: &str) -> Verdict {
+    if let Some(reason) =
+        envelope_consistent(record, envelope).or_else(|| trusted_pin_consistent(ctx, envelope))
+    {
+        return Verdict::reject(reason);
+    }
+    if envelope["pin_entry_sha256"].as_str()
+        != ctx
+            .batch
+            .hyperagent_pack
+            .as_ref()
+            .map(|pack| pack.pin_entry_sha256.as_str())
+    {
+        return Verdict::reject("Hyperagent rights envelope pin differs from the exported pack");
+    }
+    let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
+    if ctx
+        .teacher_registry
+        .get(pin_id)
+        .is_none_or(|pin| !pin.entry.permits_hyperagent_smoke(model))
+    {
+        return Verdict::reject("missing trusted model-specific Hyperagent smoke approval");
+    }
+    Verdict::Pass
 }

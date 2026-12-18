@@ -168,6 +168,42 @@ fn sha256_bytes(bytes: &[u8]) -> String {
     out
 }
 
+/// Exact labels in the owner's 2026-12-17 Hyperagent picker.
+pub const HYPERAGENT_MODELS: &[&str] = &[
+    "DeepSeek V4.1 Flash 1214",
+    "DeepSeek V4.1 Flash",
+    "DeepSeek V4 Pro",
+    "DeepSeek V4 Flash",
+    "Kimi K3.1 Pro",
+    "Kimi K3",
+    "Kimi K2.6",
+    "Mistral Large 4",
+];
+
+impl TeacherPinEntry {
+    /// Bind the smoke authorization to the exact channel and picker label.
+    pub fn permits_hyperagent_smoke(&self, model: &str) -> bool {
+        let selected_model = self.field("variant") == Some(model);
+        let direct_channel = self.field("route") == Some("hyperagent");
+        let roster_model = HYPERAGENT_MODELS.contains(&model);
+        let documented_approval = self
+            .field("smoke_approval")
+            .is_some_and(|url| url.starts_with("https://"));
+        let documented_blocker = self
+            .field("release_blocker")
+            .is_some_and(|text| !text.is_empty());
+        [
+            selected_model,
+            direct_channel,
+            roster_model,
+            documented_approval,
+            documented_blocker,
+        ]
+        .into_iter()
+        .all(|condition| condition)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_teacher_pin_entries, teacher_pin_entry_sha256};

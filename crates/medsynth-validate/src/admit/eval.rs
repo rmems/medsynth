@@ -235,6 +235,11 @@ pub(super) fn same_model(
     model_id: &str,
     pin_id: Option<&str>,
 ) -> bool {
+    // Picker labels do not identify a checkpoint. A checker from the
+    // same model family therefore cannot establish independence here.
+    if hyperagent_family_collision(ctx, model_id, pin_id) {
+        return true;
+    }
     let id = record.record_id();
     if let Some(envelope) = ctx.batch.rights_envelope(&id) {
         let model_hit = ["model_id", "served_model", "teacher_variant"]
@@ -246,6 +251,24 @@ pub(super) fn same_model(
         }
     }
     record.value["provenance"]["model"].as_str() == Some(model_id)
+}
+
+fn hyperagent_family_collision(ctx: &Ctx, model_id: &str, pin_id: Option<&str>) -> bool {
+    let draft_family = ctx
+        .batch
+        .hyperagent_model()
+        .and_then(|model| model.split_whitespace().next());
+    let solver_family = pin_id
+        .and_then(|id| ctx.teacher_registry.get(id))
+        .and_then(|pin| pin.entry.field("family"));
+    draft_family.is_some_and(|family| {
+        let same_label_family = model_id
+            .to_ascii_lowercase()
+            .contains(&family.to_ascii_lowercase());
+        let same_pin_family =
+            solver_family.is_some_and(|pinned| pinned.eq_ignore_ascii_case(family));
+        same_label_family || same_pin_family
+    })
 }
 
 /// Verify a fulfillment response names the pinned run (and model, when

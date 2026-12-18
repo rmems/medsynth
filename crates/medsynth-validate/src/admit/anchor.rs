@@ -24,6 +24,17 @@ pub(super) fn stage_anchor(
     ctx: &Ctx,
     record: &DraftRecord,
 ) -> Result<(Verdict, Option<Value>), String> {
+    if ctx
+        .batch
+        .hyperagent_pack
+        .as_ref()
+        .is_some_and(|pack| pack.sources_sha256 != ctx.registry.file_sha256)
+    {
+        return Ok((
+            Verdict::hold("source registry differs from the exported Hyperagent task pack"),
+            None,
+        ));
+    }
     let claim_blocks = claims::claim_blocks(record);
     let (mut findings, drifted) = AnchorCheck::new(ctx, record).run(&claim_blocks)?;
     // Claims anchored to drifted entries are re-verified after
