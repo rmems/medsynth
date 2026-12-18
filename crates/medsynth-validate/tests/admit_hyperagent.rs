@@ -157,11 +157,11 @@ fn smoke_fixture(name: &str) -> Harness {
         "batch_id": "hyperagent-offline-fixture", "channel": "hyperagent", "model": MODEL,
         "records": records, "rights_envelopes": envelopes, "anchor_receipts": anchor_receipts,
     });
-    write_originals(&batch, manifest, &originals);
+    write_originals(&batch, manifest, originals.as_bytes());
     harness
 }
 
-fn write_originals(batch: &std::path::Path, manifest: Value, artifact: &str) {
+fn write_originals(batch: &std::path::Path, manifest: Value, artifact: &[u8]) {
     let pin_hash = teacher_pin_entry_sha256(teacher_pin_entry(PIN));
     write_originals_with_pin(batch, manifest, artifact, &pin_hash);
 }
@@ -169,13 +169,13 @@ fn write_originals(batch: &std::path::Path, manifest: Value, artifact: &str) {
 fn write_originals_with_pin(
     batch: &std::path::Path,
     mut manifest: Value,
-    artifact: &str,
+    artifact: &[u8],
     pin_hash: &str,
 ) {
     let pack =
         json!({"channel": "hyperagent", "model": MODEL, "pin_entry_sha256": pin_hash}).to_string();
     let pack_hash = sha256_hex(pack.as_bytes());
-    let artifact_hash = sha256_hex(artifact.as_bytes());
+    let artifact_hash = sha256_hex(artifact);
     let time = "2026-12-17T00:00:00Z";
     let returned = json!({
         "channel": "hyperagent", "model": MODEL, "count": 6,
@@ -191,21 +191,21 @@ fn write_originals_with_pin(
     manifest["run_id"] = json!("drafting-thread");
     manifest["captured_at"] = json!(time);
     for (field, name, data) in [
-        ("task_pack_sha256", "task-pack.original", pack.as_str()),
+        ("task_pack_sha256", "task-pack.original", pack.as_bytes()),
         ("artifact_sha256", "returned-jsonl.original", artifact),
         (
             "returned_manifest_sha256",
             "returned-manifest.original",
-            returned.as_str(),
+            returned.as_bytes(),
         ),
         (
             "operator_receipt_sha256",
             "operator-receipt.original",
-            receipt.as_str(),
+            receipt.as_bytes(),
         ),
     ] {
         fs::write(batch.join(name), data).unwrap();
-        manifest[field] = json!(sha256_hex(data.as_bytes()));
+        manifest[field] = json!(sha256_hex(data));
     }
     fs::write(batch.join("manifest.json"), manifest.to_string()).unwrap();
 }
@@ -278,7 +278,7 @@ fn rights_envelope_pin_must_match_the_exported_pack() {
     let batch = harness.dir.join("batch");
     let manifest: Value =
         serde_json::from_slice(&fs::read(batch.join("manifest.json")).unwrap()).unwrap();
-    let artifact = fs::read_to_string(batch.join("returned-jsonl.original")).unwrap();
+    let artifact = fs::read(batch.join("returned-jsonl.original")).unwrap();
     write_originals_with_pin(&batch, manifest, &artifact, &"0".repeat(64));
     let report =
         medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
