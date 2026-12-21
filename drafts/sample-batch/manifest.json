@@ -93,7 +93,7 @@
   "template_version": "2",
   "teachers": {
     "path": "docs/teachers.md",
-    "sha256": "5acafb58ca538e357ab23634b986374fc8cfad7382c1a71c7e0a4694e9ab2a91",
+    "sha256": "dfeaa47ffb92d0584a68cc64b90f20e23e4d6ff695f1a363534419c25a5d4a51",
     "pins": [
       {
         "pin_id": "deepseek-v4.1-flash",
@@ -106,8 +106,8 @@
         "lane": "teacher"
       },
       {
-        "pin_id": "hyperagent-deepseek-v4.1-flash",
-        "variant": "DeepSeek V4.1 Flash",
+        "pin_id": "hyperagent-roster-smoke",
+        "variant": "Direct Hyperagent roster",
         "lane": "unspecified"
       },
       {

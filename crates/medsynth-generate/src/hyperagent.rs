@@ -69,11 +69,9 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     let mut matches = entries
         .into_iter()
         .filter(|pin| pin.permits_hyperagent_smoke(model));
-    let pin = matches.next().ok_or_else(|| {
-        anyhow!(
-            "{model}: missing model-specific MedSynth Hyperagent smoke approval and terms evidence"
-        )
-    })?;
+    let pin = matches
+        .next()
+        .ok_or_else(|| anyhow!("{model}: missing MedSynth Hyperagent channel smoke approval"))?;
     ensure!(
         matches.next().is_none(),
         "{model}: ambiguous Hyperagent smoke pin"

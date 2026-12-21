@@ -212,7 +212,7 @@ fn check_hyperagent_pin(ctx: &Ctx, record: &DraftRecord, envelope: &Value, model
         .get(pin_id)
         .is_none_or(|pin| !pin.entry.permits_hyperagent_smoke(model))
     {
-        return Verdict::reject("missing trusted model-specific Hyperagent smoke approval");
+        return Verdict::reject("missing trusted Hyperagent channel smoke approval");
     }
     Verdict::Pass
 }

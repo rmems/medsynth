@@ -13,7 +13,7 @@ use medsynth_validate::admit::Outcome;
 use serde_json::{Value, json, value::RawValue};
 
 const MODEL: &str = "DeepSeek V4.1 Flash";
-const PIN: &str = "hyperagent-deepseek-v4.1-flash";
+const PIN: &str = "hyperagent-roster-smoke";
 
 fn receipts(value: &Value, id: &str, sources: &BTreeMap<String, String>, out: &mut Vec<Value>) {
     match value {

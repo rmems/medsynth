@@ -189,7 +189,7 @@ client — teacher fulfillment is file-based.
 Run the commands from the repository root. Choose one exact label from
 `cargo run --locked -p medsynth-generate -- hyperagent-models`. The
 [teacher registry](../../docs/teachers.md#direct-hyperagent-smoke-rm-2523)
-records which labels have smoke approval and what each still needs for release.
+records the shared channel approval for all eight smoke labels and the evidence required for release.
 
 ```sh
 mkdir -p drafts/hyperagent-smoke/exchange

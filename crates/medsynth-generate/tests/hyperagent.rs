@@ -5,21 +5,15 @@ use std::path::Path;
 
 use medsynth_generate::hash::sha256_hex;
 use medsynth_generate::hyperagent::{export, import};
-use medsynth_schema::teacher_pin::{HYPERAGENT_MODELS, parse_teacher_pin_entries};
+use medsynth_schema::teacher_pin::HYPERAGENT_MODELS;
 use serde_json::{Value, json};
 
 use common::{TempDir, plan_paths, workspace_root};
 
-const MODEL: &str = "DeepSeek V4.1 Flash";
+const MODEL: &str = "Mistral Large 4";
 
 #[test]
-fn exact_roster_and_smoke_approval_are_separate() {
-    for model in HYPERAGENT_MODELS {
-        let synthetic_pin = format!(
-            "### Pin: test\n- **pin_id:** test\n- **route:** hyperagent\n- **variant:** {model}\n- **smoke_approval:** https://example.invalid/test\n- **release_blocker:** test only"
-        );
-        assert!(parse_teacher_pin_entries(synthetic_pin)[0].permits_hyperagent_smoke(model));
-    }
+fn shared_approval_covers_exact_roster() {
     let root = workspace_root();
     let paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
     let temp = TempDir::new("roster");
@@ -33,13 +27,10 @@ fn exact_roster_and_smoke_approval_are_separate() {
         let error = export(&paths, model, &temp.path().join("pack")).unwrap_err();
         assert!(error.to_string().contains("unknown Hyperagent model"));
     }
-    for model in HYPERAGENT_MODELS
-        .iter()
-        .copied()
-        .filter(|model| *model != MODEL)
-    {
-        let error = export(&paths, model, &temp.path().join("pack")).unwrap_err();
-        assert!(error.to_string().contains("missing model-specific"));
+    for (index, model) in HYPERAGENT_MODELS.iter().enumerate() {
+        let path = temp.path().join(format!("pack-{index}"));
+        export(&paths, model, &path).unwrap();
+        assert_eq!(common::read_json(&path)["model"], *model);
     }
 }
 

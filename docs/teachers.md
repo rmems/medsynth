@@ -178,32 +178,21 @@ teacher routes ignore these sidecars entirely.
 
 ## Direct Hyperagent smoke (RM-2523)
 
-The owner recorded the picker roster on 2026-12-17. The display labels below identify
-the selected model for a batch. A display label is discovery evidence.
+The existing Hyperagent channel approval covers the bounded MedSynth smoke
+for all eight exact picker labels in RM-2523. The operator selects one label
+per task pack, and each returned row must match that label.
 
-| Display label | Evidence for MedSynth |
-| --- | --- |
-| DeepSeek V4.1 Flash 1214 | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| DeepSeek V4.1 Flash | Written Hyperagent approval mapped below for the smoke. Missing exact checkpoint, serving-provider evidence and applicable hosted-output terms review for release. |
-| DeepSeek V4 Pro | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| DeepSeek V4 Flash | Picker only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| Kimi K3.1 Pro | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| Kimi K3 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| Kimi K2.6 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
-| Mistral Large 4 | Catalog entry only. Missing model-specific Hyperagent approval and hosted-output terms. |
+### Pin: Direct Hyperagent roster smoke
 
-### Pin: Direct Hyperagent DeepSeek V4.1 Flash smoke
-
-- **pin_id:** `hyperagent-deepseek-v4.1-flash`
-- **variant:** `DeepSeek V4.1 Flash`
+- **pin_id:** `hyperagent-roster-smoke`
+- **variant:** `Direct Hyperagent roster`
 - **route:** `hyperagent`
+- **smoke_scope:** `hyperagent_roster`
 - **smoke_approval:** https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7429344524
 - **release_blocker:** Missing independently verified checkpoint revision, serving provider and applicable hosted-output terms review for training and redistribution.
 
-Hyperagent's [2026-10-13 reply](https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7157635939)
-named DeepSeek V4.1 Flash in the owner's request. Its
-[2026-11-30 reply](https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7429344524)
-covered MedSynth and principally DeepSeek V4.1 Flash, subject to content monitors
-and manual review of flagged use. The owner confirmed the mapping in RM-2523
-on 2026-12-16. The pin supports the bounded smoke workflow. Training and
-redistribution require resolution of the release blocker.
+Hyperagent's 2026-11-30 reply covered MedSynth, subject to content monitors
+and manual review of flagged use. The owner clarified in [RM-2523](https://linear.app/rpd-34/issue/RM-2523/sft-generation-direct-hyperagent-deepseekkimimistral-roster-primary)
+that the existing provider approval covers the roster. The smoke pin
+cites that approval. Training and redistribution still require resolution
+of the release blocker for the selected model.
