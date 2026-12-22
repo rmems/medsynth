@@ -213,7 +213,9 @@ Independently capture `operator-receipt.json` in the exchange directory.
 Record the observed `channel` and exact picker `model`, the
 `task_pack_sha256`, `artifact_sha256`, and `manifest_sha256` from the
 original file bytes, and an RFC 3339 `captured_at` timestamp. Include
-`run_id` when Hyperagent exposes a run or thread ID. Use `sha256sum` for
+`run_id` when Hyperagent exposes a run or thread ID. Independent admission
+requires this ID to check that the drafting run is distinct from the checker
+runs. Use `sha256sum` for
 the file digests. The operator receipt and the returned manifest both bind
 the artifact to the exported pack.
 

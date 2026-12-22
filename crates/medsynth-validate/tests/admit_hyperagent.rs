@@ -241,6 +241,32 @@ fn captured_drafting_run_cannot_review_its_own_batch() {
 }
 
 #[test]
+fn admission_requires_a_captured_drafting_run() {
+    for (name, run_id) in [("missing", Value::Null), ("blank", json!("  "))] {
+        let harness = smoke_fixture(&format!("hyperagent-run-{name}"));
+        let batch = harness.dir.join("batch");
+        let receipt_path = batch.join("operator-receipt.original");
+        let manifest_path = batch.join("manifest.json");
+        let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        receipt["run_id"] = run_id.clone();
+        let receipt_bytes = serde_json::to_vec(&receipt).unwrap();
+        manifest["run_id"] = run_id;
+        manifest["operator_receipt_sha256"] = json!(sha256_hex(&receipt_bytes));
+        fs::write(receipt_path, receipt_bytes).unwrap();
+        fs::write(manifest_path, manifest.to_string()).unwrap();
+
+        let opts = harness.opts(harness.config(true), &sources_path());
+        let error = medsynth_validate::admit::run(&opts).unwrap_err();
+        assert!(
+            error.contains("requires a non-empty captured drafting run ID"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn edited_shard_cannot_reuse_an_original_return() {
     let harness = smoke_fixture("hyperagent-edited-shard");
     let batch = harness.dir.join("batch");
