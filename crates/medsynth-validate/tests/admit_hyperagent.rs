@@ -15,6 +15,11 @@ use serde_json::{Value, json, value::RawValue};
 const MODEL: &str = "DeepSeek V4.1 Flash";
 const PIN: &str = "hyperagent-roster-smoke";
 
+#[derive(serde::Deserialize)]
+struct Registry {
+    sources: Vec<Box<RawValue>>,
+}
+
 fn receipts(value: &Value, id: &str, sources: &BTreeMap<String, String>, out: &mut Vec<Value>) {
     match value {
         Value::Object(map) => {
@@ -104,10 +109,6 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
 fn smoke_fixture(name: &str) -> Harness {
     let harness = Harness::new(name);
     let batch = harness.dir.join("batch");
-    #[derive(serde::Deserialize)]
-    struct Registry {
-        sources: Vec<Box<RawValue>>,
-    }
     let registry: Registry = serde_json::from_slice(&fs::read(sources_path()).unwrap()).unwrap();
     let hashes = registry
         .sources
@@ -142,7 +143,7 @@ fn smoke_fixture(name: &str) -> Harness {
             ));
             harness.add_batch_file(&format!("{format}/{id}.json"), &raw);
             let sha = sha256_hex(raw.as_bytes());
-            records.push(json!({"id": id, "lane": "teacher", "channel": "hyperagent", "model": MODEL, "sha256": sha}));
+            records.push(json!({"id": id, "format": format, "lane": "teacher", "channel": "hyperagent", "model": MODEL, "sha256": sha}));
             if id != "hyperagent-mcq-1" {
                 envelopes.push(json!({
                     "record_id": id, "route": "hyperagent", "channel": "hyperagent",
@@ -168,16 +169,30 @@ fn write_originals(batch: &std::path::Path, manifest: Value, artifact: &[u8]) {
 
 fn write_originals_with_pin(
     batch: &std::path::Path,
-    mut manifest: Value,
+    manifest: Value,
     artifact: &[u8],
     pin_hash: &str,
 ) {
-    let sources_sha256 = sha256_hex(&fs::read(sources_path()).unwrap());
-    let pack = json!({
-        "channel": "hyperagent", "model": MODEL,
-        "pin_entry_sha256": pin_hash, "sources_sha256": sources_sha256,
+    let pack = fixture_pack(&manifest, pin_hash);
+    write_exchange(batch, manifest, artifact, &pack);
+}
+
+fn fixture_pack(manifest: &Value, pin_hash: &str) -> Value {
+    let tasks: Vec<_> = manifest["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| json!({"id": record["id"], "format": record["format"]}))
+        .collect();
+    json!({
+        "channel": "hyperagent", "model": MODEL, "tasks": tasks,
+        "pin_entry_sha256": pin_hash,
+        "sources_sha256": sha256_hex(&fs::read(sources_path()).unwrap()),
     })
-    .to_string();
+}
+
+fn write_exchange(batch: &std::path::Path, mut manifest: Value, artifact: &[u8], pack: &Value) {
+    let pack = pack.to_string();
     let pack_hash = sha256_hex(pack.as_bytes());
     let artifact_hash = sha256_hex(artifact);
     let time = "2026-12-17T00:00:00Z";
@@ -297,20 +312,38 @@ fn rewritten_anchor_receipts_cannot_replace_the_exported_registry_snapshot() {
     let mut harness = smoke_fixture("hyperagent-registry-drift");
     harness.index();
     let path = harness.dir.join("sources-edited.json");
-    let mut registry: Value = serde_json::from_slice(&fs::read(sources_path()).unwrap()).unwrap();
-    let first = &mut registry["sources"][0];
-    let source_id = first["source_id"].as_str().unwrap().to_owned();
-    first["title"] = json!("Changed source title");
-    let edited_entry_hash = sha256_hex(first.to_string().as_bytes());
-    fs::write(&path, registry.to_string()).unwrap();
-
     let manifest_path = harness.dir.join("batch/manifest.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    for receipt in manifest["anchor_receipts"].as_array_mut().unwrap() {
-        if receipt["source_id"] == source_id {
-            receipt["registry_entry_sha256"] = json!(edited_entry_hash);
-        }
+    let receipts = manifest["anchor_receipts"].as_array_mut().unwrap();
+    let source_id = receipts
+        .iter()
+        .find(|receipt| receipt["record_id"] == "hyperagent-mcq-0")
+        .and_then(|receipt| receipt["source_id"].as_str())
+        .unwrap()
+        .to_owned();
+    let registry = fs::read_to_string(sources_path()).unwrap();
+    let (edited, digest) = edit_source_entry(&registry, &source_id);
+    fs::write(&path, edited).unwrap();
+    for receipt in receipts
+        .iter_mut()
+        .filter(|receipt| receipt["source_id"] == source_id)
+    {
+        receipt["registry_entry_sha256"] = json!(digest);
     }
+    let on_disk: Registry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let updated_entry = find_source_entry(&on_disk, &source_id);
+    let expected_digest = sha256_hex(updated_entry.get().as_bytes());
+    for receipt in receipts
+        .iter()
+        .filter(|receipt| receipt["record_id"] == "hyperagent-mcq-0")
+    {
+        let entry = find_source_entry(&on_disk, receipt["source_id"].as_str().unwrap());
+        assert_eq!(
+            receipt["registry_entry_sha256"],
+            sha256_hex(entry.get().as_bytes())
+        );
+    }
+    assert_eq!(digest, expected_digest);
     fs::write(manifest_path, manifest.to_string()).unwrap();
 
     let opts = harness.opts(harness.config(true), &path);
@@ -321,4 +354,64 @@ fn rewritten_anchor_receipts_cannot_replace_the_exported_registry_snapshot() {
         held.reasons[0].contains("source registry differs from the exported Hyperagent task pack")
     );
     assert!(report.review.results.is_empty());
+}
+
+fn find_source_entry<'a>(registry: &'a Registry, source_id: &str) -> &'a RawValue {
+    registry
+        .sources
+        .iter()
+        .find(|raw| {
+            let value: Value = serde_json::from_str(raw.get()).unwrap();
+            value["source_id"] == source_id
+        })
+        .unwrap()
+}
+
+fn edit_source_entry(original: &str, source_id: &str) -> (String, String) {
+    let parsed: Registry = serde_json::from_str(original).unwrap();
+    let entry = find_source_entry(&parsed, source_id).get();
+    let mut updated: Value = serde_json::from_str(entry).unwrap();
+    updated["title"] = json!("Changed source title");
+    let updated = updated.to_string();
+    (
+        original.replacen(entry, &updated, 1),
+        sha256_hex(updated.as_bytes()),
+    )
+}
+
+#[test]
+fn preserved_pack_must_match_the_returned_model() {
+    assert_pack_mismatch(
+        "model",
+        |pack| pack["model"] = json!("Kimi K3"),
+        "wrong channel or model",
+    );
+}
+
+#[test]
+fn preserved_pack_must_match_returned_task_ids_and_formats() {
+    assert_pack_mismatch(
+        "id",
+        |pack| pack["tasks"][0]["id"] = json!("missing-task"),
+        "task set differs",
+    );
+    assert_pack_mismatch(
+        "format",
+        |pack| pack["tasks"][0]["format"] = json!("case_vignette"),
+        "task set differs",
+    );
+}
+
+fn assert_pack_mismatch(name: &str, edit: impl FnOnce(&mut Value), expected: &str) {
+    let harness = smoke_fixture(name);
+    let batch = harness.dir.join("batch");
+    let manifest = serde_json::from_slice(&fs::read(batch.join("manifest.json")).unwrap()).unwrap();
+    let artifact = fs::read(batch.join("returned-jsonl.original")).unwrap();
+    let mut pack =
+        serde_json::from_slice(&fs::read(batch.join("task-pack.original")).unwrap()).unwrap();
+    edit(&mut pack);
+    write_exchange(&batch, manifest, &artifact, &pack);
+    let error = medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
+        .unwrap_err();
+    assert!(error.contains(expected), "{error}");
 }

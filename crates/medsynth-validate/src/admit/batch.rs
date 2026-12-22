@@ -5,7 +5,7 @@
 //! sets like the gold seeds, a plain directory of records (`<format>.jsonl`
 //! shards or `<format>/*.json` files) with no manifest at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
@@ -66,6 +66,21 @@ pub struct Batch {
 pub(super) struct HyperagentPackPins {
     pub(super) pin_entry_sha256: String,
     pub(super) sources_sha256: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HyperagentPack {
+    channel: String,
+    model: String,
+    tasks: Vec<HyperagentTask>,
+    #[serde(flatten)]
+    pins: HyperagentPackPins,
+}
+
+#[derive(serde::Deserialize)]
+struct HyperagentTask {
+    id: String,
+    format: String,
 }
 
 impl Batch {
@@ -336,9 +351,35 @@ fn check_hyperagent_originals(
     let originals = load_originals(dir, manifest)?;
     check_return_metadata(manifest, model, &originals)?;
     match_return_rows(records, model, &originals["artifact_sha256"])?;
-    let pins = serde_json::from_slice(&originals["task_pack_sha256"])
-        .map_err(|e| format!("invalid pins in original Hyperagent task pack: {e}"))?;
-    Ok(Some(pins))
+    let pack: HyperagentPack = serde_json::from_slice(&originals["task_pack_sha256"])
+        .map_err(|e| format!("invalid original Hyperagent task pack: {e}"))?;
+    check_pack_tasks(&pack, model, records)?;
+    Ok(Some(pack.pins))
+}
+
+fn check_pack_tasks(
+    pack: &HyperagentPack,
+    model: &str,
+    records: &[DraftRecord],
+) -> Result<(), String> {
+    if [pack.channel.as_str(), pack.model.as_str()] != ["hyperagent", model] {
+        return Err("original Hyperagent task pack has the wrong channel or model".to_owned());
+    }
+    let tasks: BTreeSet<_> = pack
+        .tasks
+        .iter()
+        .map(|task| (task.id.clone(), task.format.as_str()))
+        .collect();
+    let returned: BTreeSet<_> = records
+        .iter()
+        .map(|record| (record.record_id(), record.format.slug()))
+        .collect();
+    if pack.tasks.len() != records.len() || tasks != returned {
+        return Err(
+            "original Hyperagent task set differs from returned record IDs or formats".to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
