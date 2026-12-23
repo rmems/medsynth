@@ -63,6 +63,7 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
         (Outcome::Rejected, Some(2))
     );
 
+    config.solver.as_mut().unwrap().pin_id = Some(PIN.into());
     let opts = harness.opts(config, &sources_path());
     let mut overrides = Overrides::default();
     overrides.claim_verdict.insert(
@@ -241,8 +242,24 @@ fn captured_drafting_run_cannot_review_its_own_batch() {
 }
 
 #[test]
-fn admission_requires_a_captured_drafting_run() {
-    for (name, run_id) in [("missing", Value::Null), ("blank", json!("  "))] {
+fn admission_checks_missing_blank_and_padded_drafting_runs() {
+    for (name, run_id, expected) in [
+        (
+            "missing",
+            Value::Null,
+            "requires a non-empty captured drafting run ID",
+        ),
+        (
+            "blank",
+            json!("  "),
+            "requires a non-empty captured drafting run ID",
+        ),
+        (
+            "padded",
+            json!("drafting-thread "),
+            "matches the captured Hyperagent drafting run",
+        ),
+    ] {
         let harness = smoke_fixture(&format!("hyperagent-run-{name}"));
         let batch = harness.dir.join("batch");
         let receipt_path = batch.join("operator-receipt.original");
@@ -257,12 +274,11 @@ fn admission_requires_a_captured_drafting_run() {
         fs::write(receipt_path, receipt_bytes).unwrap();
         fs::write(manifest_path, manifest.to_string()).unwrap();
 
-        let opts = harness.opts(harness.config(true), &sources_path());
+        let mut config = harness.config(true);
+        config.reviewer.as_mut().unwrap().run_id = "drafting-thread".into();
+        let opts = harness.opts(config, &sources_path());
         let error = medsynth_validate::admit::run(&opts).unwrap_err();
-        assert!(
-            error.contains("requires a non-empty captured drafting run ID"),
-            "{error}"
-        );
+        assert!(error.contains(expected), "{error}");
     }
 }
 

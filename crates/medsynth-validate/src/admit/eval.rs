@@ -246,7 +246,7 @@ pub(super) fn same_model(
             .iter()
             .any(|f| envelope[f].as_str() == Some(model_id));
         let pin_hit = pin_id.is_some() && envelope["pin_id"].as_str() == pin_id;
-        if model_hit || pin_hit {
+        if model_hit || (pin_hit && ctx.batch.hyperagent_model().is_none()) {
             return true;
         }
     }

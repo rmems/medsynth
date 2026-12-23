@@ -327,7 +327,11 @@ fn check_batch_pins(batch: &Batch, config: &RunConfig) -> Result<(), String> {
             config.verifier.as_ref().map(|pin| pin.run_id.as_str()),
             config.reviewer.as_ref().map(|pin| pin.run_id.as_str()),
         ];
-        if checkers.contains(&Some(drafter)) {
+        if checkers
+            .into_iter()
+            .flatten()
+            .any(|checker| checker.trim() == drafter.trim())
+        {
             return Err(
                 "independent checker run matches the captured Hyperagent drafting run".to_owned(),
             );
