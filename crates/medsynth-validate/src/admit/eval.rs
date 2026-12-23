@@ -245,8 +245,10 @@ pub(super) fn same_model(
         let model_hit = ["model_id", "served_model", "teacher_variant"]
             .iter()
             .any(|f| envelope[f].as_str() == Some(model_id));
-        let pin_hit = pin_id.is_some() && envelope["pin_id"].as_str() == pin_id;
-        if model_hit || (pin_hit && ctx.batch.hyperagent_model().is_none()) {
+        // The Hyperagent pin is shared approval across models.
+        let model_pin = pin_id.filter(|_| ctx.batch.hyperagent_model().is_none());
+        let pin_hit = model_pin.is_some_and(|pin| envelope["pin_id"].as_str() == Some(pin));
+        if model_hit || pin_hit {
             return true;
         }
     }
