@@ -113,6 +113,10 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     });
     let mut pack = serde_json::to_vec_pretty(&pack)?;
     pack.push(b'\n');
+    ensure!(
+        pack.len() as u64 <= medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES,
+        "Hyperagent task pack exceeds the exchange byte limit"
+    );
     let text = std::str::from_utf8(&pack)?;
     ensure!(
         crate::teacher::count_tokens(text) <= selection.max_prompt_tokens,

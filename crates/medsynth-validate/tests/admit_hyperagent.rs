@@ -144,7 +144,7 @@ fn smoke_fixture(name: &str) -> Harness {
             ));
             harness.add_batch_file(&format!("{format}/{id}.json"), &raw);
             let sha = sha256_hex(raw.as_bytes());
-            records.push(json!({"id": id, "format": format, "lane": "teacher", "channel": "hyperagent", "model": MODEL, "sha256": sha}));
+            records.push(json!({"id": id, "format": format, "domain": record["domain"], "subdomain": record["subdomain"], "tier": record["tier"], "lane": "teacher", "channel": "hyperagent", "model": MODEL, "sha256": sha}));
             if id != "hyperagent-mcq-1" {
                 envelopes.push(json!({
                     "record_id": id, "route": "hyperagent", "channel": "hyperagent",
@@ -183,10 +183,18 @@ fn fixture_pack(manifest: &Value, pin_hash: &str) -> Value {
         .as_array()
         .unwrap()
         .iter()
-        .map(|record| json!({"id": record["id"], "format": record["format"]}))
+        .map(|record| {
+            let anchors: Vec<_> = manifest["anchor_receipts"].as_array().unwrap().iter()
+                .filter(|receipt| receipt["record_id"] == record["id"])
+                .map(|receipt| json!({"source_id": receipt["source_id"], "locator": receipt["locator"]}))
+                .collect();
+            json!({"id": record["id"], "format": record["format"], "domain": record["domain"],
+                "subdomain": record["subdomain"], "tier": record["tier"], "anchors": anchors})
+        })
         .collect();
     json!({
         "channel": "hyperagent", "model": MODEL, "tasks": tasks,
+        "record_versions": {"taxonomy_version": "0.1", "contract_version": "0.1"},
         "pin_entry_sha256": pin_hash,
         "sources_sha256": sha256_hex(&fs::read(sources_path()).unwrap()),
     })
@@ -441,6 +449,25 @@ fn preserved_pack_must_match_returned_task_ids_and_formats() {
         "format",
         |pack| pack["tasks"][0]["format"] = json!("case_vignette"),
         "task set differs",
+    );
+}
+
+#[test]
+fn preserved_pack_must_match_taxonomy_and_authorize_anchors() {
+    assert_pack_mismatch(
+        "domain",
+        |pack| pack["tasks"][0]["domain"] = json!("different"),
+        "taxonomy or versions differ",
+    );
+    assert_pack_mismatch(
+        "version",
+        |pack| pack["record_versions"]["taxonomy_version"] = json!("0.0"),
+        "taxonomy or versions differ",
+    );
+    assert_pack_mismatch(
+        "anchors",
+        |pack| pack["tasks"][0]["anchors"] = json!([]),
+        "anchor outside its task",
     );
 }
 

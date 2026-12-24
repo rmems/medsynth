@@ -73,6 +73,7 @@ struct HyperagentPack {
     channel: String,
     model: String,
     tasks: Vec<HyperagentTask>,
+    record_versions: HyperagentRecordVersions,
     #[serde(flatten)]
     pins: HyperagentPackPins,
 }
@@ -81,6 +82,22 @@ struct HyperagentPack {
 struct HyperagentTask {
     id: String,
     format: String,
+    domain: String,
+    subdomain: String,
+    tier: String,
+    anchors: Vec<HyperagentAnchor>,
+}
+
+#[derive(serde::Deserialize)]
+struct HyperagentRecordVersions {
+    taxonomy_version: String,
+    contract_version: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HyperagentAnchor {
+    source_id: String,
+    locator: String,
 }
 
 impl Batch {
@@ -378,6 +395,55 @@ fn check_pack_tasks(
         return Err(
             "original Hyperagent task set differs from returned record IDs or formats".to_owned(),
         );
+    }
+    for record in records {
+        let id = record.record_id();
+        let task = pack
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .ok_or_else(|| format!("missing Hyperagent task for {id}"))?;
+        check_pack_record(task, &pack.record_versions, record)?;
+    }
+    Ok(())
+}
+
+fn check_pack_record(
+    task: &HyperagentTask,
+    versions: &HyperagentRecordVersions,
+    record: &DraftRecord,
+) -> Result<(), String> {
+    let expected = [
+        ("domain", &task.domain),
+        ("subdomain", &task.subdomain),
+        ("tier", &task.tier),
+        ("taxonomy_version", &versions.taxonomy_version),
+        ("contract_version", &versions.contract_version),
+    ];
+    if expected
+        .iter()
+        .any(|(field, value)| record.value[*field] != value.as_str())
+    {
+        return Err(format!(
+            "Hyperagent draft {} taxonomy or versions differ from task pack",
+            task.id
+        ));
+    }
+    let allowed: BTreeSet<_> = task
+        .anchors
+        .iter()
+        .map(|anchor| (anchor.source_id.as_str(), anchor.locator.as_str()))
+        .collect();
+    let blocks = super::claims::claim_blocks(record);
+    if blocks
+        .iter()
+        .flat_map(|block| &block.anchors)
+        .any(|(source, locator)| !allowed.contains(&(source.as_str(), locator.as_str())))
+    {
+        return Err(format!(
+            "Hyperagent draft {} cites an anchor outside its task",
+            task.id
+        ));
     }
     Ok(())
 }

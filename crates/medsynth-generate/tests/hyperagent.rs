@@ -223,3 +223,32 @@ fn output_parent_symlink_cannot_redirect_into_protected_data() {
     assert!(import_error.to_string().contains("refusing to write"));
     assert!(!protected.join("smoke").exists());
 }
+
+#[test]
+fn exporter_refuses_a_pack_the_reader_cannot_load() {
+    use medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES;
+
+    let root = workspace_root();
+    let config = root.join("drafts/hyperagent-smoke/config.json");
+    let mut paths = plan_paths(&config);
+    let temp = TempDir::new("pack-byte-limit");
+    let schemas = temp.path().join("schemas");
+    fs::create_dir(&schemas).unwrap();
+    for entry in fs::read_dir(&paths.schemas).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let mut schema = common::read_json(&entry.path());
+        schema["description"] = json!("x".repeat(MAX_EXCHANGE_BYTES as usize));
+        fs::write(schemas.join(entry.file_name()), schema.to_string()).unwrap();
+    }
+    paths.schemas = schemas;
+    let out = temp.path().join("pack");
+    let error = export(&paths, MODEL, &out).unwrap_err();
+    assert!(
+        error.to_string().contains("exchange byte limit"),
+        "{error:#}"
+    );
+    assert!(!out.exists());
+}
