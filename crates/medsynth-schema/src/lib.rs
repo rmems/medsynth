@@ -50,6 +50,7 @@ pub const CONTRACT_VERSION: &str = "0.1";
 
 pub mod anchor;
 mod error;
+pub mod hyperagent;
 mod id;
 mod labels;
 pub mod locator;

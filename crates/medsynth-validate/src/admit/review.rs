@@ -170,7 +170,7 @@ fn hold_batch(report: &mut ReviewReport, results: &mut [RecordEval], candidates:
 }
 
 /// Mark a review-pool record held and move it out of the admitted set.
-fn hold(eval: &mut RecordEval, reason: &str) {
+pub(super) fn hold(eval: &mut RecordEval, reason: &str) {
     eval.outcome = Outcome::Held;
     eval.stage = Some(Stage::Review);
     eval.review_candidate = false;

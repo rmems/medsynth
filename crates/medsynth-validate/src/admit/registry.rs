@@ -36,6 +36,7 @@ impl SourceEntry {
 #[derive(Debug, Clone)]
 pub struct SourceRegistry {
     pub registry_version: String,
+    pub file_sha256: String,
     entries: BTreeMap<String, SourceEntry>,
 }
 
@@ -108,6 +109,7 @@ impl SourceRegistry {
         }
         Ok(Self {
             registry_version: parsed.registry_version,
+            file_sha256: sha256_str(&normalize_newlines(&text)),
             entries,
         })
     }

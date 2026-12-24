@@ -104,7 +104,9 @@ fn lane_of(record: &DraftRecord) -> String {
     {
         return "procedural".to_owned();
     }
-    if provenance["model"].as_str().is_some_and(|m| !m.is_empty()) {
+    if provenance["generator"] == "teacher-hyperagent-v1"
+        || provenance["model"].as_str().is_some_and(|m| !m.is_empty())
+    {
         return "teacher".to_owned();
     }
     "agent".to_owned()

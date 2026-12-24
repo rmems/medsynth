@@ -1,0 +1,37 @@
+{
+  "seed": 2523,
+  "cells": [
+    {
+      "domain": "bbf",
+      "format": "mcq",
+      "tier": "foundation",
+      "count": 2,
+      "lane": "teacher",
+      "subdomain": "animal_structure"
+    },
+    {
+      "domain": "pre_clinical",
+      "format": "case_vignette",
+      "tier": "foundation",
+      "count": 2,
+      "lane": "teacher",
+      "subdomain": "gastrointestinal"
+    },
+    {
+      "domain": "bbf",
+      "format": "tutoring_example",
+      "tier": "foundation",
+      "count": 2,
+      "lane": "teacher",
+      "subdomain": "animal_structure"
+    }
+  ],
+  "teacher": {
+    "pin_id": "hyperagent-roster-smoke",
+    "prompt_version": "hyperagent-smoke-v1",
+    "max_prompt_tokens": 24000,
+    "max_output_tokens": 1200,
+    "exemplars_per_prompt": 1,
+    "temperature": 0.2
+  }
+}

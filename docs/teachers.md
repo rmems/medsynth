@@ -175,3 +175,24 @@ harness writes `<sha256(response-json)> <sha256(session-json)>` to
 a stale session. A missing, malformed, or unbound session record is treated as
 absent and fails closed at the rights-envelope gate. Direct (non-Hermes)
 teacher routes ignore these sidecars entirely.
+
+## Direct Hyperagent smoke (RM-2523)
+
+The existing Hyperagent channel approval covers the bounded MedSynth smoke
+for all eight exact picker labels in RM-2523. The operator selects one label
+per task pack, and each returned row must match that label.
+
+### Pin: Direct Hyperagent roster smoke
+
+- **pin_id:** `hyperagent-roster-smoke`
+- **variant:** `Direct Hyperagent roster`
+- **route:** `hyperagent`
+- **smoke_scope:** `hyperagent_roster`
+- **smoke_approval:** https://github.com/rmems/synthetic-factory/issues/186#issuecomment-7429344524
+- **release_blocker:** Missing independently verified checkpoint revision, serving provider and applicable hosted-output terms review for training and redistribution.
+
+Hyperagent's 2026-11-30 reply covered MedSynth, subject to content monitors
+and manual review of flagged use. The owner clarified in [RM-2523](https://linear.app/rpd-34/issue/RM-2523/sft-generation-direct-hyperagent-deepseekkimimistral-roster-primary)
+that the existing provider approval covers the roster. The smoke pin
+cites that approval. Training and redistribution still require resolution
+of the release blocker for the selected model.

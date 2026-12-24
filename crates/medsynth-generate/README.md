@@ -183,3 +183,58 @@ direct dependency because `rand_pcg 0.3` implements that crate's `RngCore` and
 `SeedableRng` traits; the traits must be in scope to drive the seeded PCG
 stream. No other new dependency is introduced, and the crate carries no HTTP
 client — teacher fulfillment is file-based.
+
+## Direct Hyperagent smoke
+
+Run the commands from the repository root. Choose one exact label from
+`cargo run --locked -p medsynth-generate -- hyperagent-models`. The
+[teacher registry](../../docs/teachers.md#direct-hyperagent-smoke-rm-2523)
+records the shared channel approval for all eight smoke labels and the evidence required for release.
+
+```sh
+mkdir -p drafts/hyperagent-smoke/exchange
+cargo run --locked -p medsynth-generate -- hyperagent-export \
+  --model 'DeepSeek V4.1 Flash' \
+  --out drafts/hyperagent-smoke/exchange/task-pack.json
+```
+
+The pack defines two MCQs, two case vignettes, and two tutoring drafts, with
+assigned IDs, required record versions, schemas, source points, and a per-record output budget. The
+command prints the pack's SHA-256. In the smoke config, `max_prompt_tokens` limits the entire serialized pack. Use the pack in one direct Hyperagent run
+with the specified picker label. Stop the run if Auto or fallback takes over.
+Supply the printed pack digest as an input to the run.
+
+Keep the original returns as `returned.jsonl` and `returned-manifest.json`
+in the exchange directory. Each JSONL row contains `channel`, `model`,
+and its native schema `record`. The returned manifest contains `channel`,
+`model`, `task_pack_sha256`, `artifact_sha256`, and `count`.
+
+Independently capture `operator-receipt.json` in the exchange directory.
+Record the observed `channel` and exact picker `model`, the
+`task_pack_sha256`, `artifact_sha256`, and `manifest_sha256` from the
+original file bytes, and an RFC 3339 `captured_at` timestamp. Include
+`run_id` when Hyperagent exposes a run or thread ID. Independent admission
+requires this ID to check that the drafting run is distinct from the checker
+runs. Use `sha256sum` for
+the file digests. The operator receipt and the returned manifest both bind
+the artifact to the exported pack.
+
+```sh
+cargo run --locked -p medsynth-generate -- hyperagent-import \
+  --model 'DeepSeek V4.1 Flash' \
+  --input drafts/hyperagent-smoke/exchange \
+  --out drafts/hyperagent-smoke/imported
+cargo run --locked -p medsynth-validate --bin medsynth-originality-audit -- \
+  --root . --records drafts/hyperagent-smoke/imported \
+  --references docs/contamination-reference.jsonl \
+  --report drafts/hyperagent-smoke/originality-report.json
+```
+
+Import requires a fresh output directory and writes the original bytes as
+`.original` sidecars alongside the native unverified shards. Resolve any
+blocking originality findings before the [independent admission check](../medsynth-validate/README.md).
+Point `medsynth-admit --batch` at the imported directory and set
+`sample_rate` to `1.0` in the admission config to review all eligible drafts.
+Use independent solver, verifier, and reviewer runs from outside the drafting model family. The gate still verifies
+answer keys, source passage support, and distractors. Drafts that pass these
+checks stay held from dataset export while release evidence is unresolved.

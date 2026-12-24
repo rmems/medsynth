@@ -30,6 +30,10 @@ use crate::teacher::TeacherPin;
 pub enum ExpectedProvenance<'a> {
     /// A procedural template record.
     Procedural,
+    Hyperagent {
+        model: &'a str,
+        prompt_version: &'a str,
+    },
     /// A teacher record generated under this pin and prompt version.
     Teacher {
         pin: &'a TeacherPin,
@@ -113,7 +117,7 @@ impl DraftValidator {
 }
 
 /// Deserialize the draft into its typed `medsynth-schema` record.
-fn parse_typed(format: Format, raw: &str) -> Result<GeneratedRecord, Vec<String>> {
+pub(crate) fn parse_typed(format: Format, raw: &str) -> Result<GeneratedRecord, Vec<String>> {
     match format {
         Format::Mcq => serde_json::from_str::<McqRecord>(raw)
             .map(GeneratedRecord::Mcq)
@@ -149,15 +153,29 @@ fn check_invariants(record: &GeneratedRecord, context: &ValidationContext<'_>) -
     if provenance.generator.trim().is_empty() {
         errors.push("provenance.generator is blank".to_owned());
     }
+    let teacher_generator = match &context.expected {
+        ExpectedProvenance::Hyperagent { .. } => Some("teacher-hyperagent-v1"),
+        ExpectedProvenance::Teacher { .. } => Some("teacher-pipeline-v1"),
+        ExpectedProvenance::Procedural => None,
+    };
+    if let Some(generator) = teacher_generator.filter(|g| provenance.generator != *g) {
+        errors.push(format!("teacher draft's generator must be `{generator}`"));
+    }
     match &context.expected {
         ExpectedProvenance::Procedural => {
             check_procedural_provenance(provenance, &mut errors);
+        }
+        ExpectedProvenance::Hyperagent {
+            model,
+            prompt_version,
+        } => {
+            check_teacher_provenance(provenance, model, prompt_version, &mut errors);
         }
         ExpectedProvenance::Teacher {
             pin,
             prompt_version,
         } => {
-            check_teacher_provenance(provenance, pin, prompt_version, &mut errors);
+            check_teacher_provenance(provenance, &pin.variant, prompt_version, &mut errors);
         }
     }
     check_anchors(record, context, &mut errors);
@@ -249,17 +267,14 @@ fn check_procedural_provenance(provenance: &Provenance, errors: &mut Vec<String>
 
 fn check_teacher_provenance(
     provenance: &Provenance,
-    pin: &TeacherPin,
+    model: &str,
     prompt_version: &str,
     errors: &mut Vec<String>,
 ) {
-    if provenance.generator != "teacher-pipeline-v1" {
-        errors.push("teacher draft's generator must be `teacher-pipeline-v1`".to_owned());
-    }
-    if provenance.model.as_deref() != Some(pin.variant.as_str()) {
+    if provenance.model.as_deref() != Some(model) {
         errors.push(format!(
             "teacher draft's model must be pinned variant `{}`",
-            pin.variant
+            model
         ));
     }
     if provenance.prompt_version.as_deref() != Some(prompt_version) {

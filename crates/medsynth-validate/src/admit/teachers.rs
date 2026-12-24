@@ -11,7 +11,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use medsynth_schema::teacher_pin::{ensure_unique_pin_ids, parse_teacher_pin_entries};
+use medsynth_schema::teacher_pin::{
+    TeacherPinEntry, ensure_unique_pin_ids, parse_teacher_pin_entries,
+};
 
 use super::hash::{normalize_newlines, sha256_str};
 
@@ -20,6 +22,7 @@ use super::hash::{normalize_newlines, sha256_str};
 pub struct TrustedTeacherPin {
     pub entry_sha256: String,
     pub route: Option<String>,
+    pub(crate) entry: TeacherPinEntry,
 }
 
 /// The parsed trusted teacher-pin registry.
@@ -50,7 +53,8 @@ impl TeacherPinRegistry {
                 entry.pin_id.clone(),
                 TrustedTeacherPin {
                     route: entry.field("route").map(str::to_owned),
-                    entry_sha256: entry.entry_sha256,
+                    entry_sha256: entry.entry_sha256.clone(),
+                    entry,
                 },
             );
         }
