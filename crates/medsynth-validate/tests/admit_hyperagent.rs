@@ -195,6 +195,7 @@ fn fixture_pack(manifest: &Value, pin_hash: &str) -> Value {
     json!({
         "channel": "hyperagent", "model": MODEL, "tasks": tasks,
         "record_versions": {"taxonomy_version": "0.1", "contract_version": "0.1"},
+        "provenance": {"prompt_version": "hyperagent-smoke-v1"},
         "pin_entry_sha256": pin_hash,
         "sources_sha256": sha256_hex(&fs::read(sources_path()).unwrap()),
     })
@@ -468,6 +469,15 @@ fn preserved_pack_must_match_taxonomy_and_authorize_anchors() {
         "anchors",
         |pack| pack["tasks"][0]["anchors"] = json!([]),
         "anchor outside its task",
+    );
+}
+
+#[test]
+fn preserved_pack_must_match_the_returned_prompt_version() {
+    assert_pack_mismatch(
+        "prompt-version",
+        |pack| pack["provenance"]["prompt_version"] = json!("fixture-other-prompt-v2"),
+        "prompt version differs from task pack",
     );
 }
 

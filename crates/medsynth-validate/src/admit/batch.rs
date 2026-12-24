@@ -74,8 +74,14 @@ struct HyperagentPack {
     model: String,
     tasks: Vec<HyperagentTask>,
     record_versions: HyperagentRecordVersions,
+    provenance: HyperagentPackProvenance,
     #[serde(flatten)]
     pins: HyperagentPackPins,
+}
+
+#[derive(serde::Deserialize)]
+struct HyperagentPackProvenance {
+    prompt_version: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -403,16 +409,23 @@ fn check_pack_tasks(
             .iter()
             .find(|task| task.id == id)
             .ok_or_else(|| format!("missing Hyperagent task for {id}"))?;
-        check_pack_record(task, &pack.record_versions, record)?;
+        check_pack_record(task, pack, record)?;
     }
     Ok(())
 }
 
 fn check_pack_record(
     task: &HyperagentTask,
-    versions: &HyperagentRecordVersions,
+    pack: &HyperagentPack,
     record: &DraftRecord,
 ) -> Result<(), String> {
+    if record.value["provenance"]["prompt_version"] != pack.provenance.prompt_version.as_str() {
+        return Err(format!(
+            "Hyperagent draft {} prompt version differs from task pack",
+            task.id
+        ));
+    }
+    let versions = &pack.record_versions;
     let expected = [
         ("domain", &task.domain),
         ("subdomain", &task.subdomain),
