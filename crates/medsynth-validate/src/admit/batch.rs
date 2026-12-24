@@ -74,6 +74,7 @@ struct HyperagentPack {
     model: String,
     tasks: Vec<HyperagentTask>,
     record_versions: HyperagentRecordVersions,
+    max_output_tokens_per_record: u32,
     provenance: HyperagentPackProvenance,
     #[serde(flatten)]
     pins: HyperagentPackPins,
@@ -82,6 +83,9 @@ struct HyperagentPack {
 #[derive(serde::Deserialize)]
 struct HyperagentPackProvenance {
     prompt_version: String,
+    generator: String,
+    model: String,
+    template_version: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -400,6 +404,17 @@ fn check_pack_tasks(
     if [pack.channel.as_str(), pack.model.as_str()] != ["hyperagent", model] {
         return Err("original Hyperagent task pack has the wrong channel or model".to_owned());
     }
+    let provenance = &pack.provenance;
+    if [provenance.generator.as_str(), provenance.model.as_str()]
+        != ["teacher-hyperagent-v1", model]
+    {
+        return Err(
+            "original Hyperagent task pack provenance has the wrong generator or model".to_owned(),
+        );
+    }
+    if provenance.template_version.is_some() {
+        return Err("original Hyperagent task pack must not carry a template version".to_owned());
+    }
     let tasks: BTreeSet<_> = pack
         .tasks
         .iter()
@@ -422,6 +437,13 @@ fn check_pack_tasks(
             .find(|task| task.id == id)
             .ok_or_else(|| format!("missing Hyperagent task for {id}"))?;
         check_pack_record(task, pack, record)?;
+        if medsynth_schema::hyperagent::count_tokens(&record.raw)
+            > pack.max_output_tokens_per_record
+        {
+            return Err(format!(
+                "Hyperagent draft {id} exceeds the task pack token budget"
+            ));
+        }
     }
     Ok(())
 }
@@ -434,6 +456,12 @@ fn check_pack_record(
     if record.value["provenance"]["prompt_version"] != pack.provenance.prompt_version.as_str() {
         return Err(format!(
             "Hyperagent draft {} prompt version differs from task pack",
+            task.id
+        ));
+    }
+    if !record.value["provenance"]["template_version"].is_null() {
+        return Err(format!(
+            "Hyperagent draft {} must not carry a template version",
             task.id
         ));
     }

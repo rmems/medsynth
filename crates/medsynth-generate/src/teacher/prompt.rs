@@ -7,8 +7,8 @@
 //! verification pipeline decides correctness.
 
 use medsynth_schema::Tier;
+pub use medsynth_schema::hyperagent::count_tokens;
 use serde_json::Value;
-use tiktoken_rs::cl100k_base_singleton;
 
 use crate::config::{TargetCell, TeacherSelection};
 use crate::format::Format;
@@ -144,14 +144,6 @@ fn exemplar_section(exemplars: &[&Value]) -> String {
         section.push_str("\n\n");
     }
     section
-}
-
-/// Token count under cl100k, used as the budgeting tokenizer for both prompt
-/// and completion limits.
-pub fn count_tokens(text: &str) -> u32 {
-    cl100k_base_singleton()
-        .encode_with_special_tokens(text)
-        .len() as u32
 }
 
 fn output_shape(format: Format) -> &'static str {

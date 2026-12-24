@@ -66,3 +66,11 @@ impl Receipt {
         OffsetDateTime::parse(&self.captured_at, &Rfc3339).is_ok()
     }
 }
+
+/// Token count under cl100k, used as the budgeting tokenizer for both prompt
+/// and completion limits.
+pub fn count_tokens(text: &str) -> u32 {
+    tiktoken_rs::cl100k_base_singleton()
+        .encode_with_special_tokens(text)
+        .len() as u32
+}

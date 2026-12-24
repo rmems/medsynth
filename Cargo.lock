@@ -1242,7 +1242,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
- "tiktoken-rs",
 ]
 
 [[package]]
@@ -1255,6 +1254,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tiktoken-rs",
  "time",
 ]
 

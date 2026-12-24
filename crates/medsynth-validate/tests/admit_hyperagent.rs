@@ -202,7 +202,9 @@ fn fixture_pack(manifest: &Value, pin_hash: &str) -> Value {
     json!({
         "channel": "hyperagent", "model": MODEL, "tasks": tasks,
         "record_versions": {"taxonomy_version": "0.1", "contract_version": "0.1"},
-        "provenance": {"prompt_version": "hyperagent-smoke-v1"},
+        "provenance": {"prompt_version": "hyperagent-smoke-v1", "model": MODEL,
+            "generator": "teacher-hyperagent-v1", "template_version": null},
+        "max_output_tokens_per_record": 1200,
         "pin_entry_sha256": pin_hash,
         "sources_sha256": sha256_hex(&fs::read(sources_path()).unwrap()),
     })
@@ -485,6 +487,29 @@ fn preserved_pack_must_match_the_returned_prompt_version() {
         "prompt-version",
         |pack| pack["provenance"]["prompt_version"] = json!("fixture-other-prompt-v2"),
         "prompt version differs from task pack",
+    );
+}
+
+#[test]
+fn replay_enforces_the_preserved_record_token_budget() {
+    assert_pack_mismatch(
+        "record-token-limit",
+        |pack| pack["max_output_tokens_per_record"] = json!(1),
+        "exceeds the task pack token budget",
+    );
+}
+
+#[test]
+fn replay_checks_pack_provenance_identity() {
+    assert_pack_mismatch(
+        "pack-provenance-model",
+        |pack| pack["provenance"]["model"] = json!("Kimi K3"),
+        "provenance has the wrong generator or model",
+    );
+    assert_pack_mismatch(
+        "pack-template-version",
+        |pack| pack["provenance"]["template_version"] = json!("fixture-template"),
+        "must not carry a template version",
     );
 }
 
