@@ -108,6 +108,10 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
 }
 
 fn smoke_fixture(name: &str) -> Harness {
+    smoke_fixture_with_counts(name, [2; 3])
+}
+
+fn smoke_fixture_with_counts(name: &str, counts: [usize; 3]) -> Harness {
     let harness = Harness::new(name);
     let batch = harness.dir.join("batch");
     let registry: Registry = serde_json::from_slice(&fs::read(sources_path()).unwrap()).unwrap();
@@ -128,9 +132,12 @@ fn smoke_fixture(name: &str) -> Harness {
     let mut anchor_receipts = Vec::new();
     let pin_entry = teacher_pin_entry(PIN);
     let pin_hash = teacher_pin_entry_sha256(&pin_entry);
-    for format in ["mcq", "case_vignette", "tutoring_example"] {
+    for (format, count) in ["mcq", "case_vignette", "tutoring_example"]
+        .into_iter()
+        .zip(counts)
+    {
         let gold = gold_shard(format);
-        for (index, line) in gold.lines().take(2).enumerate() {
+        for (index, line) in gold.lines().take(count).enumerate() {
             let id = format!("hyperagent-{}-{index}", format.replace('_', "-"));
             let mut record: Value = serde_json::from_str(line).unwrap();
             record["id"] = json!(id);
@@ -493,4 +500,15 @@ fn assert_pack_mismatch(name: &str, edit: impl FnOnce(&mut Value), expected: &st
     let error = medsynth_validate::admit::run(&harness.opts(harness.config(true), &sources_path()))
         .unwrap_err();
     assert!(error.contains(expected), "{error}");
+}
+
+#[test]
+fn replay_rejects_six_drafts_with_an_uneven_format_distribution() {
+    let harness = smoke_fixture_with_counts("hyperagent-unbalanced-formats", [3, 2, 1]);
+    let opts = harness.opts(harness.config(true), &sources_path());
+    let error = medsynth_validate::admit::run(&opts).unwrap_err();
+    assert!(
+        error.contains("requires exactly two mcq records"),
+        "{error}"
+    );
 }

@@ -367,9 +367,21 @@ fn check_hyperagent_originals(
         provenance["model"] != model || provenance["generator"] != "teacher-hyperagent-v1"
     });
     let known_model = medsynth_schema::teacher_pin::HYPERAGENT_MODELS.contains(&model);
-    let expected_count = records.len() == 6;
-    if [known_model, expected_count, !mixed].contains(&false) {
+    if !known_model || mixed {
         return Err("invalid or mixed Hyperagent smoke batch".to_owned());
+    }
+    for format in Format::all() {
+        if records
+            .iter()
+            .filter(|record| record.format == format)
+            .count()
+            != 2
+        {
+            return Err(format!(
+                "Hyperagent smoke replay requires exactly two {} records",
+                format.slug()
+            ));
+        }
     }
     let originals = load_originals(dir, manifest)?;
     check_return_metadata(manifest, model, &originals)?;
