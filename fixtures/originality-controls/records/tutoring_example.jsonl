@@ -1,0 +1,3 @@
+{"id": "toy-puzzle-exact", "domain": "cpf", "tier": "foundation", "learner_prompt": {"text": "I am sorting wooden puzzle tiles by color before fitting them into the square board. How can I organize the corners and edges first?"}}
+{"id": "toy-puzzle-near", "domain": "cpf", "tier": "application", "learner_prompt": {"text": "I am sorting plastic puzzle tiles by color before fitting them into the square board. How can I organize the corners and edges first?"}}
+{"id": "toy-puzzle-unrelated", "domain": "cpf", "tier": "reasoning", "learner_prompt": {"text": "Marble statues cast shadows across the empty courtyard."}}

@@ -1,0 +1,3 @@
+{"id": "toy-kite-exact", "domain": "cpf", "tier": "foundation", "stem": {"text": "A copper kite drifts above the orchard while three striped ribbons trail behind its wooden frame. Which ribbon touches the fence first?"}}
+{"id": "toy-kite-near", "domain": "cpf", "tier": "application", "stem": {"text": "A copper kite drifts above the orchard while three spotted ribbons trail behind its wooden frame. Which ribbon touches the fence first?"}}
+{"id": "toy-kite-unrelated", "domain": "cpf", "tier": "reasoning", "stem": {"text": "Quartz mosaics decorate ceramic bowls beside the kiln."}}
