@@ -1,0 +1,3 @@
+{"id": "toy-clock-exact", "domain": "cpf", "tier": "foundation", "presentation": "A miniature clock ticks beside a paper lantern inside the model station. The caretaker moves the lantern closer to the window before sunset."}
+{"id": "toy-clock-near", "domain": "cpf", "tier": "application", "presentation": "A miniature clock ticks beside a silk lantern inside the model station. The caretaker moves the lantern closer to the window before sunset."}
+{"id": "toy-clock-unrelated", "domain": "cpf", "tier": "reasoning", "presentation": "Velvet curtains conceal a basket of painted acorns."}
