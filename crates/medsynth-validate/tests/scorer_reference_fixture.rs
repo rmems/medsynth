@@ -1,6 +1,8 @@
 //! Fictional reference contract for the future paired evaluator in #12.
 //! Evidence labels are supplied by the fixture, independently of answer keys.
 
+use std::collections::HashMap;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Support {
     Supported,
@@ -41,14 +43,65 @@ const PREDICTIONS: [Prediction; 3] = [
     },
 ];
 
+// Fictional 32-byte digest for the frozen tile reference set.
+const RELEASE_DIGEST: [u8; 32] = [0x42; 32];
+type Outcomes = [Option<(bool, Support)>; REFERENCES.len()];
+
+#[derive(Debug, Eq, PartialEq)]
+enum FixtureError {
+    ReleaseMismatch,
+    DuplicateId(&'static str),
+}
+
+fn score_fixture(
+    prediction_release_digest: [u8; 32],
+    predictions: &[Prediction],
+) -> Result<Outcomes, FixtureError> {
+    if prediction_release_digest != RELEASE_DIGEST {
+        return Err(FixtureError::ReleaseMismatch);
+    }
+    let mut by_id = HashMap::new();
+    for prediction in predictions {
+        if by_id.insert(prediction.id, prediction).is_some() {
+            return Err(FixtureError::DuplicateId(prediction.id));
+        }
+    }
+
+    Ok(REFERENCES.map(|(id, key)| {
+        by_id
+            .get(id)
+            .map(|prediction| (prediction.answer == key, prediction.support))
+    }))
+}
+
+#[test]
+fn rejects_repeated_ids_even_when_answers_agree() {
+    for answer in ["circle", "square"] {
+        let mut predictions = PREDICTIONS.to_vec();
+        predictions.push(Prediction {
+            answer,
+            ..PREDICTIONS[0]
+        });
+        assert_eq!(
+            score_fixture(RELEASE_DIGEST, &predictions),
+            Err(FixtureError::DuplicateId("amber-tile")),
+        );
+    }
+}
+
+#[test]
+fn rejects_a_different_release_with_matching_prediction_ids() {
+    let mut other_digest = RELEASE_DIGEST;
+    other_digest[31] ^= 1;
+    assert_eq!(
+        score_fixture(other_digest, &PREDICTIONS),
+        Err(FixtureError::ReleaseMismatch),
+    );
+}
+
 #[test]
 fn fictional_reference_outcomes_and_denominators() {
-    let outcomes = REFERENCES.map(|(id, key)| {
-        PREDICTIONS
-            .iter()
-            .find(|prediction| prediction.id == id)
-            .map(|prediction| (prediction.answer == key, prediction.support))
-    });
+    let outcomes = score_fixture(RELEASE_DIGEST, &PREDICTIONS).unwrap();
 
     assert_eq!(
         outcomes,
