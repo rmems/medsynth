@@ -216,13 +216,24 @@ impl RightsEnvelope {
         if !pin.uses_gateway() {
             return Ok(pin.provider.clone());
         }
-        serving
+        let vendor = serving
             .vendor
             .filter(|vendor| !vendor.trim().is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                "rights envelope: gateway response lacks routing vendor metadata".to_owned()
-            })
+            .ok_or("rights envelope: gateway response lacks routing vendor metadata")?;
+        if pin.uses_openrouter()
+            && !vendor
+                .trim()
+                .eq_ignore_ascii_case(&pin.serving_provider_name)
+            && !vendor
+                .trim()
+                .eq_ignore_ascii_case(&pin.serving_provider_slug)
+        {
+            return Err(format!(
+                "rights envelope: serving vendor {vendor:?} does not match pinned provider {:?}",
+                pin.serving_provider_name
+            ));
+        }
+        Ok(vendor.to_owned())
     }
 
     fn validate_hermes_session(

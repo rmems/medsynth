@@ -9,7 +9,7 @@ use medsynth_generate::batch::{ExecuteOptions, LaneFilter, execute, load_plan};
 use medsynth_generate::format::Format;
 use medsynth_generate::hash::sha256_str;
 use medsynth_generate::teacher::{
-    PreparedTeacher, RecordedTeacherClient, TeacherClient, TeacherError,
+    PreparedTeacher, RecordedTeacherClient, TeacherClient, TeacherError, TeacherPinRegistry,
 };
 use serde_json::json;
 
@@ -54,7 +54,7 @@ fn write_session_sidecars(dir: &Path, key: &str, response: &str) {
 
 /// Convert every emitted request into a fixture fulfillment with the same raw
 /// response/session file contract the external Hermes harness must satisfy.
-fn fulfill_requests(dir: &Path) {
+fn fulfill_requests(dir: &Path, selected: Option<&str>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -68,14 +68,19 @@ fn fulfill_requests(dir: &Path) {
         assert_eq!(request["provider"]["only"], json!(["deepseek"]));
         assert_eq!(request["provider"]["allow_fallbacks"], json!(false));
         let mut response = read_json(&fixture_path(fixture_for_prompt(user)));
-        response["openrouter_metadata"] = json!({
-            "endpoints": {
-                "available": [
-                    {"provider": "Other Provider", "selected": false},
-                    {"provider": "DeepSeek", "selected": true}
-                ]
-            }
-        });
+        // Generic vendor fields must not mask the selected OpenRouter endpoint
+        // or stand in for missing OpenRouter provenance.
+        response["routing"] = json!({"vendor_used": "DeepSeek"});
+        if let Some(provider) = selected {
+            response["openrouter_metadata"] = json!({
+                "endpoints": {
+                    "available": [
+                        {"provider": "DeepSeek", "selected": false},
+                        {"provider": provider, "selected": true}
+                    ]
+                }
+            });
+        }
         let response_text = serde_json::to_string_pretty(&response).unwrap();
         std::fs::write(dir.join(format!("{key}.response.json")), &response_text).unwrap();
         write_session_sidecars(dir, key, &response_text);
@@ -113,11 +118,18 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
         .count();
     assert_eq!(request_count, 6);
 
-    fulfill_requests(fulfillment.path());
+    fulfill_requests(fulfillment.path(), Some("DeepSeek"));
     let output = execute(&plan, &options).unwrap();
     assert!(output.lane_error.is_none());
     assert_eq!(output.records.len(), 6);
     assert_eq!(output.manifest.rights_envelopes.len(), 6);
+    assert!(
+        output
+            .manifest
+            .rights_envelopes
+            .iter()
+            .all(|envelope| envelope.serving_vendor == "DeepSeek")
+    );
     assert_eq!(output.manifest.dropped_by_self_validation, 0);
     assert_eq!(output.manifest.dropped_by_generation, 0);
     let formats: BTreeSet<_> = output
@@ -132,6 +144,71 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
     assert!(output.records.iter().all(|record| {
         record.record.verification_status() == medsynth_schema::VerificationStatus::Unverified
     }));
+}
+
+#[test]
+fn recorded_teacher_drops_wrong_or_missing_openrouter_provider() {
+    let config_path = workspace_root().join("drafts/deepseek-pilot/config.json");
+    let plan = load_plan(&plan_paths(&config_path), None).unwrap();
+    for (selected, reason) in [
+        (Some("Wafer"), "does not match pinned provider"),
+        (None, "lacks routing vendor metadata"),
+    ] {
+        let fulfillment = TempDir::new("teacher-pilot-rejected-provider");
+        let factory = |_: &PreparedTeacher| -> Result<Box<dyn TeacherClient>, TeacherError> {
+            Ok(Box::new(RecordedTeacherClient::new(
+                fulfillment.path().to_path_buf(),
+            )?))
+        };
+        let options = ExecuteOptions {
+            lane_filter: LaneFilter::All,
+            teacher_client_factory: &factory,
+        };
+        assert!(execute(&plan, &options).unwrap().lane_error.is_some());
+        fulfill_requests(fulfillment.path(), selected);
+        let output = execute(&plan, &options).unwrap();
+        assert!(output.lane_error.is_none());
+        assert!(output.records.is_empty());
+        assert!(output.manifest.rights_envelopes.is_empty());
+        assert_eq!(output.manifest.dropped.len(), 6);
+        for drop in &output.manifest.dropped {
+            assert_eq!(drop.stage, "rights_envelope");
+            assert!(drop.reasons.iter().any(|message| message.contains(reason)));
+        }
+    }
+}
+
+#[test]
+fn openrouter_provider_fields_are_required_and_hashed() {
+    let path = workspace_root().join("docs/teachers.md");
+    let registry = TeacherPinRegistry::load(&path).unwrap();
+    let pin = registry
+        .ensure_teacher("deepseek-v4.1-flash-openrouter")
+        .unwrap();
+    assert_eq!(pin.serving_provider_slug, "deepseek");
+    assert_eq!(pin.serving_provider_name, "DeepSeek");
+    assert_eq!(pin.entry_sha256, sha256_str(&pin.entry_text));
+
+    let text = std::fs::read_to_string(path).unwrap();
+    let fixture = TempDir::new("teacher-pins-without-provider");
+    let fixture_path = fixture.path().join("teachers.md");
+    for field in ["serving_provider_slug", "serving_provider_name"] {
+        let incomplete = text
+            .lines()
+            .filter(|line| !line.contains(&format!("**{field}:**")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&fixture_path, incomplete).unwrap();
+        let registry = TeacherPinRegistry::load(&fixture_path).unwrap();
+        assert_ne!(
+            registry.get(&pin.pin_id).unwrap().entry_sha256,
+            pin.entry_sha256
+        );
+        assert!(matches!(
+            registry.ensure_teacher(&pin.pin_id),
+            Err(TeacherError::IncompletePin { missing, .. }) if missing == [field]
+        ));
+    }
 }
 
 #[test]

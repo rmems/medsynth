@@ -186,6 +186,9 @@ impl TeacherClient for RecordedTeacherClient {
             ))
         })?;
         let mut completion = parse_chat_completion(&value)?;
+        if request.openrouter_provider_only.is_some() {
+            completion.served_vendor = selected_openrouter_provider(&value).map(str::to_owned);
+        }
         let response_sha256 = sha256_str(&text);
         apply_vendor_sidecar(&mut completion, &vendor_path, &response_sha256)?;
         if request.requires_session_record {
@@ -323,6 +326,21 @@ fn apply_vendor_sidecar(
     Ok(())
 }
 
+fn selected_openrouter_provider(value: &Value) -> Option<&str> {
+    value
+        .get("openrouter_metadata")
+        .and_then(|metadata| metadata.get("endpoints"))
+        .and_then(|endpoints| endpoints.get("available"))
+        .and_then(Value::as_array)
+        .and_then(|endpoints| {
+            endpoints
+                .iter()
+                .find(|endpoint| endpoint.get("selected").and_then(Value::as_bool) == Some(true))
+        })
+        .and_then(|endpoint| endpoint.get("provider"))
+        .and_then(Value::as_str)
+}
+
 /// Extract `choices[0].message.content` from an OpenAI-compatible response.
 pub fn parse_chat_completion(value: &Value) -> Result<TeacherCompletion, TeacherError> {
     let content = value
@@ -338,18 +356,6 @@ pub fn parse_chat_completion(value: &Value) -> Result<TeacherCompletion, Teacher
         .and_then(Value::as_str)
         .map(str::to_owned);
     let routing = value.get("routing");
-    let openrouter_provider = value
-        .get("openrouter_metadata")
-        .and_then(|metadata| metadata.get("endpoints"))
-        .and_then(|endpoints| endpoints.get("available"))
-        .and_then(Value::as_array)
-        .and_then(|endpoints| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.get("selected").and_then(Value::as_bool) == Some(true))
-        })
-        .and_then(|endpoint| endpoint.get("provider"))
-        .and_then(Value::as_str);
     let served_vendor = [
         routing
             .and_then(|routing| routing.get("vendor_used"))
@@ -357,7 +363,7 @@ pub fn parse_chat_completion(value: &Value) -> Result<TeacherCompletion, Teacher
         routing
             .and_then(|routing| routing.get("vendor"))
             .and_then(Value::as_str),
-        openrouter_provider,
+        selected_openrouter_provider(value),
         value.get("vendor").and_then(Value::as_str),
     ]
     .into_iter()
