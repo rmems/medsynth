@@ -186,11 +186,17 @@ impl TeacherClient for RecordedTeacherClient {
             ))
         })?;
         let mut completion = parse_chat_completion(&value)?;
-        if request.openrouter_provider_only.is_some() {
+        let is_openrouter = request.openrouter_provider_only.is_some();
+        if is_openrouter {
             completion.served_vendor = recorded_openrouter_provider(&value)?.map(str::to_owned);
         }
         let response_sha256 = sha256_str(&text);
-        apply_vendor_sidecar(&mut completion, &vendor_path, &response_sha256)?;
+        apply_vendor_sidecar(
+            &mut completion,
+            &vendor_path,
+            &response_sha256,
+            is_openrouter,
+        )?;
         if request.requires_session_record {
             apply_session_sidecar(
                 &mut completion,
@@ -299,6 +305,7 @@ fn apply_vendor_sidecar(
     completion: &mut TeacherCompletion,
     vendor_path: &std::path::Path,
     response_sha256: &str,
+    allow_multiword_vendor: bool,
 ) -> Result<(), TeacherError> {
     if completion
         .served_vendor
@@ -317,11 +324,13 @@ fn apply_vendor_sidecar(
             )));
         }
     };
-    let mut parts = vendor.split_whitespace();
-    if let (Some(hash), Some(vendor), None) = (parts.next(), parts.next(), parts.next())
-        && hash.eq_ignore_ascii_case(response_sha256)
-    {
-        completion.served_vendor = Some(vendor.to_owned());
+    let Some((hash, name)) = vendor.trim().split_once(char::is_whitespace) else {
+        return Ok(());
+    };
+    let name = name.trim();
+    let valid_name = allow_multiword_vendor || !name.contains(char::is_whitespace);
+    if valid_name && hash.eq_ignore_ascii_case(response_sha256) {
+        completion.served_vendor = Some(name.to_owned());
     }
     Ok(())
 }

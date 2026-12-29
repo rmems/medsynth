@@ -164,9 +164,10 @@ and preserve the response body. The pipeline requires a non-blank provider on
 the single selected entry in `openrouter_metadata.endpoints.available[]`.
 Multiple selected entries or a selected entry without a provider invalidate
 the response. Only when no entry is selected may the harness supply
-`<sha256(response-json)> <provider-slug>` in `<key>.vendor.txt`. The sidecar
-uses a single-token slug. The recorded vendor must match the pin's serving
-provider name or slug, ignoring ASCII case and surrounding whitespace.
+`<sha256(response-json)> <provider>` in `<key>.vendor.txt`. The text after
+the hash may be the provider slug or a display name with spaces. The vendor
+must match the pin's serving provider name or slug, ignoring ASCII case and
+surrounding whitespace.
 Missing or mismatched vendor provenance drops the draft at the rights-envelope
 gate.
 
