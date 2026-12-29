@@ -160,13 +160,15 @@ supplies vendor metadata the generated draft is dropped at the rights-envelope
 gate rather than written.
 
 For an OpenRouter pin the harness must send `X-OpenRouter-Metadata: enabled`
-and preserve the response body. The pipeline reads the selected provider from
-`openrouter_metadata.endpoints.available[]` where `selected` is true; if the
-harness cannot preserve that body metadata, it must write the equivalent
-`<sha256(response-json)> <vendor>` binding to `<key>.vendor.txt`. The selected provider
-or bound sidecar must match the pin's serving provider name or slug, ignoring
-ASCII case and surrounding whitespace. Missing or mismatched vendor provenance
-drops the draft at the rights-envelope gate.
+and preserve the response body. The pipeline requires a non-blank provider on
+the single selected entry in `openrouter_metadata.endpoints.available[]`.
+Multiple selected entries or a selected entry without a provider invalidate
+the response. Only when no entry is selected may the harness supply
+`<sha256(response-json)> <provider-slug>` in `<key>.vendor.txt`. The sidecar
+uses a single-token slug. The recorded vendor must match the pin's serving
+provider name or slug, ignoring ASCII case and surrounding whitespace.
+Missing or mismatched vendor provenance drops the draft at the rights-envelope
+gate.
 
 For a Hermes route the harness must always export the session record as
 `<key>.session.json`, regardless of how vendor metadata was supplied. The

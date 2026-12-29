@@ -93,7 +93,7 @@
   "template_version": "2",
   "teachers": {
     "path": "docs/teachers.md",
-    "sha256": "9dc3559a02de29e74ac2f06e4fa0d51ad5fb06340de52a272d0e9182f5457ac8",
+    "sha256": "0be40ae73b028bdba562ef9134cf15a482464dbbed5f4cb9976421410371f053",
     "pins": [
       {
         "pin_id": "deepseek-v4.1-flash",

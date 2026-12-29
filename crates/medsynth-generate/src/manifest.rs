@@ -220,14 +220,11 @@ impl RightsEnvelope {
             .vendor
             .filter(|vendor| !vendor.trim().is_empty())
             .ok_or("rights envelope: gateway response lacks routing vendor metadata")?;
-        if pin.uses_openrouter()
-            && !vendor
-                .trim()
-                .eq_ignore_ascii_case(&pin.serving_provider_name)
-            && !vendor
-                .trim()
-                .eq_ignore_ascii_case(&pin.serving_provider_slug)
-        {
+        let expected = [&pin.serving_provider_name, &pin.serving_provider_slug];
+        let matches_pin = expected
+            .iter()
+            .any(|name| vendor.trim().eq_ignore_ascii_case(name));
+        if pin.uses_openrouter() && !matches_pin {
             return Err(format!(
                 "rights envelope: serving vendor {vendor:?} does not match pinned provider {:?}",
                 pin.serving_provider_name

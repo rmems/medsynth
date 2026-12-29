@@ -11,7 +11,7 @@ use medsynth_generate::hash::sha256_str;
 use medsynth_generate::teacher::{
     PreparedTeacher, RecordedTeacherClient, TeacherClient, TeacherError, TeacherPinRegistry,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
     workspace_root()
@@ -54,7 +54,7 @@ fn write_session_sidecars(dir: &Path, key: &str, response: &str) {
 
 /// Convert every emitted request into a fixture fulfillment with the same raw
 /// response/session file contract the external Hermes harness must satisfy.
-fn fulfill_requests(dir: &Path, selected: Option<&str>) {
+fn fulfill_requests(dir: &Path, endpoints: Option<&[Value]>, sidecar: bool) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -71,18 +71,18 @@ fn fulfill_requests(dir: &Path, selected: Option<&str>) {
         // Generic vendor fields must not mask the selected OpenRouter endpoint
         // or stand in for missing OpenRouter provenance.
         response["routing"] = json!({"vendor_used": "DeepSeek"});
-        if let Some(provider) = selected {
-            response["openrouter_metadata"] = json!({
-                "endpoints": {
-                    "available": [
-                        {"provider": "DeepSeek", "selected": false},
-                        {"provider": provider, "selected": true}
-                    ]
-                }
-            });
+        if let Some(endpoints) = endpoints {
+            response["openrouter_metadata"] = json!({"endpoints": {"available": endpoints}});
         }
         let response_text = serde_json::to_string_pretty(&response).unwrap();
         std::fs::write(dir.join(format!("{key}.response.json")), &response_text).unwrap();
+        if sidecar {
+            std::fs::write(
+                dir.join(format!("{key}.vendor.txt")),
+                format!("{} deepseek", sha256_str(&response_text)),
+            )
+            .unwrap();
+        }
         write_session_sidecars(dir, key, &response_text);
     }
 }
@@ -118,7 +118,14 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
         .count();
     assert_eq!(request_count, 6);
 
-    fulfill_requests(fulfillment.path(), Some("DeepSeek"));
+    fulfill_requests(
+        fulfillment.path(),
+        Some(&[
+            json!({"provider": "Wafer", "selected": false}),
+            json!({"provider": "DeepSeek", "selected": true}),
+        ]),
+        false,
+    );
     let output = execute(&plan, &options).unwrap();
     assert!(output.lane_error.is_none());
     assert_eq!(output.records.len(), 6);
@@ -150,9 +157,53 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
 fn recorded_teacher_drops_wrong_or_missing_openrouter_provider() {
     let config_path = workspace_root().join("drafts/deepseek-pilot/config.json");
     let plan = load_plan(&plan_paths(&config_path), None).unwrap();
-    for (selected, reason) in [
-        (Some("Wafer"), "does not match pinned provider"),
-        (None, "lacks routing vendor metadata"),
+    let deepseek = json!({"provider": "DeepSeek", "selected": true});
+    let wafer = json!({"provider": "Wafer", "selected": true});
+    let multiple = "multiple selected endpoints";
+    let missing = "selected OpenRouter endpoint lacks a provider";
+    for (name, endpoints, sidecar, stage, reason) in [
+        (
+            "wrong provider",
+            Some(vec![wafer.clone()]),
+            true,
+            "rights_envelope",
+            "does not match pinned provider",
+        ),
+        (
+            "missing metadata",
+            None,
+            false,
+            "rights_envelope",
+            "lacks routing vendor metadata",
+        ),
+        (
+            "DeepSeek first",
+            Some(vec![deepseek.clone(), wafer.clone()]),
+            true,
+            "teacher_response",
+            multiple,
+        ),
+        (
+            "Wafer first",
+            Some(vec![wafer, deepseek]),
+            true,
+            "teacher_response",
+            multiple,
+        ),
+        (
+            "absent provider",
+            Some(vec![json!({"selected": true})]),
+            true,
+            "teacher_response",
+            missing,
+        ),
+        (
+            "blank provider",
+            Some(vec![json!({"provider": "  ", "selected": true})]),
+            true,
+            "teacher_response",
+            missing,
+        ),
     ] {
         let fulfillment = TempDir::new("teacher-pilot-rejected-provider");
         let factory = |_: &PreparedTeacher| -> Result<Box<dyn TeacherClient>, TeacherError> {
@@ -165,17 +216,54 @@ fn recorded_teacher_drops_wrong_or_missing_openrouter_provider() {
             teacher_client_factory: &factory,
         };
         assert!(execute(&plan, &options).unwrap().lane_error.is_some());
-        fulfill_requests(fulfillment.path(), selected);
+        fulfill_requests(fulfillment.path(), endpoints.as_deref(), sidecar);
         let output = execute(&plan, &options).unwrap();
         assert!(output.lane_error.is_none());
-        assert!(output.records.is_empty());
+        assert!(output.records.is_empty(), "{name}");
         assert!(output.manifest.rights_envelopes.is_empty());
         assert_eq!(output.manifest.dropped.len(), 6);
         for drop in &output.manifest.dropped {
-            assert_eq!(drop.stage, "rights_envelope");
-            assert!(drop.reasons.iter().any(|message| message.contains(reason)));
+            assert_eq!(drop.stage, stage, "{name}");
+            assert!(
+                drop.reasons.iter().any(|message| message.contains(reason)),
+                "{name}: {:?}",
+                drop.reasons
+            );
         }
     }
+}
+
+#[test]
+fn recorded_teacher_uses_bound_sidecar_without_a_selected_endpoint() {
+    let config_path = workspace_root().join("drafts/deepseek-pilot/config.json");
+    let plan = load_plan(&plan_paths(&config_path), None).unwrap();
+    let fulfillment = TempDir::new("teacher-pilot-bound-sidecar");
+    let factory = |_: &PreparedTeacher| -> Result<Box<dyn TeacherClient>, TeacherError> {
+        Ok(Box::new(RecordedTeacherClient::new(
+            fulfillment.path().to_path_buf(),
+        )?))
+    };
+    let options = ExecuteOptions {
+        lane_filter: LaneFilter::All,
+        teacher_client_factory: &factory,
+    };
+    assert!(execute(&plan, &options).unwrap().lane_error.is_some());
+    fulfill_requests(
+        fulfillment.path(),
+        Some(&[json!({"provider": "Wafer", "selected": false})]),
+        true,
+    );
+    let output = execute(&plan, &options).unwrap();
+    assert!(output.lane_error.is_none());
+    assert_eq!(output.records.len(), 6);
+    assert_eq!(output.manifest.rights_envelopes.len(), 6);
+    assert!(
+        output
+            .manifest
+            .rights_envelopes
+            .iter()
+            .all(|envelope| envelope.serving_vendor == "deepseek")
+    );
 }
 
 #[test]

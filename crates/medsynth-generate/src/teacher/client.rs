@@ -187,7 +187,7 @@ impl TeacherClient for RecordedTeacherClient {
         })?;
         let mut completion = parse_chat_completion(&value)?;
         if request.openrouter_provider_only.is_some() {
-            completion.served_vendor = selected_openrouter_provider(&value).map(str::to_owned);
+            completion.served_vendor = recorded_openrouter_provider(&value)?.map(str::to_owned);
         }
         let response_sha256 = sha256_str(&text);
         apply_vendor_sidecar(&mut completion, &vendor_path, &response_sha256)?;
@@ -326,19 +326,35 @@ fn apply_vendor_sidecar(
     Ok(())
 }
 
-fn selected_openrouter_provider(value: &Value) -> Option<&str> {
+fn selected_openrouter_endpoints(value: &Value) -> impl Iterator<Item = &Value> {
     value
         .get("openrouter_metadata")
         .and_then(|metadata| metadata.get("endpoints"))
         .and_then(|endpoints| endpoints.get("available"))
         .and_then(Value::as_array)
-        .and_then(|endpoints| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.get("selected").and_then(Value::as_bool) == Some(true))
-        })
-        .and_then(|endpoint| endpoint.get("provider"))
+        .into_iter()
+        .flatten()
+        .filter(|endpoint| endpoint.get("selected").and_then(Value::as_bool) == Some(true))
+}
+
+fn recorded_openrouter_provider(value: &Value) -> Result<Option<&str>, TeacherError> {
+    let mut selected = selected_openrouter_endpoints(value);
+    let Some(endpoint) = selected.next() else {
+        return Ok(None);
+    };
+    if selected.next().is_some() {
+        return Err(TeacherError::Parse(
+            "OpenRouter response has multiple selected endpoints".to_owned(),
+        ));
+    }
+    endpoint
+        .get("provider")
         .and_then(Value::as_str)
+        .filter(|provider| !provider.trim().is_empty())
+        .map(Some)
+        .ok_or_else(|| {
+            TeacherError::Parse("selected OpenRouter endpoint lacks a provider".to_owned())
+        })
 }
 
 /// Extract `choices[0].message.content` from an OpenAI-compatible response.
@@ -363,7 +379,10 @@ pub fn parse_chat_completion(value: &Value) -> Result<TeacherCompletion, Teacher
         routing
             .and_then(|routing| routing.get("vendor"))
             .and_then(Value::as_str),
-        selected_openrouter_provider(value),
+        selected_openrouter_endpoints(value)
+            .next()
+            .and_then(|endpoint| endpoint.get("provider"))
+            .and_then(Value::as_str),
         value.get("vendor").and_then(Value::as_str),
     ]
     .into_iter()
