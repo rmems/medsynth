@@ -79,6 +79,13 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
 
     let plan = load_plan(paths, None)?;
     let config = &plan.config;
+    ensure!(
+        config
+            .cells
+            .iter()
+            .all(|cell| cell.max_output_tokens.is_none()),
+        "Hyperagent smoke packs require a single teacher.max_output_tokens budget"
+    );
     let selection = config
         .teacher
         .as_ref()

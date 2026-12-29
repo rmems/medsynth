@@ -33,6 +33,8 @@ pub struct BuiltPrompt {
     pub user: String,
     pub prompt_version: String,
     pub token_count: u32,
+    /// The same limit sent to the provider and checked against returned text.
+    pub max_output_tokens: u32,
 }
 
 const SYSTEM_PROMPT: &str = "You draft candidate medical-education records for medsynth. \
@@ -54,6 +56,17 @@ pub fn build_prompt(
     exemplars: &[&Value],
     teacher: &TeacherSelection,
 ) -> Result<BuiltPrompt, TeacherError> {
+    let budget = cell.completion_budget(teacher);
+    build_prompt_with_limit(cell, anchors, exemplars, teacher, budget.max_output_tokens)
+}
+
+pub(crate) fn build_prompt_with_limit(
+    cell: &TargetCell,
+    anchors: &[AnchorPoint],
+    exemplars: &[&Value],
+    teacher: &TeacherSelection,
+    max_output_tokens: u32,
+) -> Result<BuiltPrompt, TeacherError> {
     let mut user = cell_section(cell);
     user.push_str(&anchor_section(anchors));
     user.push_str(&exemplar_section(exemplars));
@@ -69,10 +82,7 @@ pub fn build_prompt(
          - Do not add fields beyond the shape above.\n\
          - Keep the whole object under the output token budget.\n",
     );
-    user.push_str(&format!(
-        "- Output token budget: {}.\n",
-        teacher.max_output_tokens
-    ));
+    user.push_str(&format!("- Output token budget: {max_output_tokens}.\n"));
 
     let token_count = count_tokens(SYSTEM_PROMPT) + count_tokens(&user);
     if token_count > teacher.max_prompt_tokens {
@@ -86,6 +96,7 @@ pub fn build_prompt(
         user,
         prompt_version: teacher.prompt_version.clone(),
         token_count,
+        max_output_tokens,
     })
 }
 

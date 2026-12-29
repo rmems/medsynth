@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::CompletionBudget;
 use crate::hash::{display_path, sha256_hex, sha256_str};
 use crate::registry::SourceRegistry;
 use crate::teacher::{PinLane, TeacherPin};
@@ -106,6 +107,9 @@ pub struct CellReport {
     pub resolved_attempts: u32,
     pub in_flight_attempts: u32,
     pub budget_cap: u32,
+    /// Absent on procedural cells and in older version 1 manifests.
+    #[serde(flatten)]
+    pub completion_budget: Option<CompletionBudget>,
     pub dispatched: u32,
     pub produced: u32,
     pub dropped: u32,

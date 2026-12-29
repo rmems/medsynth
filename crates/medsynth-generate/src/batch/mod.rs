@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::config::{Lane, RunConfig, TargetCell, TeacherSelection};
+use crate::config::{CompletionBudget, Lane, RunConfig, TargetCell, TeacherSelection};
 use crate::error::GenerateError;
 use crate::format::Format;
 use crate::gold::GoldCorpus;
@@ -257,6 +257,7 @@ pub(crate) struct ProducedDraft {
 
 /// The per-cell draft budget per taxonomy §5.2.
 pub(super) struct Budget {
+    completion: Option<CompletionBudget>,
     pub(super) target: u32,
     pub(super) cap: u32,
     pub(super) dispatch: u32,
@@ -285,7 +286,14 @@ impl Budget {
             && cell.count > 0
             && cell.in_flight_attempts == 0
             && cell.resolved_attempts >= cap;
+        let completion = plan
+            .config
+            .teacher
+            .as_ref()
+            .filter(|_| cell.lane == Lane::Teacher)
+            .map(|teacher| cell.completion_budget(teacher));
         Self {
+            completion,
             target,
             cap,
             dispatch,
@@ -589,6 +597,7 @@ pub(crate) fn cell_report(
         resolved_attempts: cell.resolved_attempts,
         in_flight_attempts: cell.in_flight_attempts,
         budget_cap: budget.cap,
+        completion_budget: budget.completion,
         dispatched: outcome.dispatched,
         produced: outcome.produced,
         dropped: outcome.dropped,

@@ -16,7 +16,7 @@ use crate::record::record_id_for;
 use crate::rng::SeededRng;
 use crate::teacher::{
     BuiltPrompt, PreparedTeacher, RecordStamp, TeacherClient, TeacherCompletion, TeacherError,
-    TeacherRequest, build_prompt, completion_tokens, parse_completion_json,
+    TeacherRequest, build_prompt_with_limit, completion_tokens, parse_completion_json,
 };
 use crate::validate::{ExpectedProvenance, ValidationContext};
 
@@ -181,11 +181,12 @@ struct TeacherSetup<'a> {
 /// failure is reported as a lane error by the caller.
 fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherError> {
     let cell = ctx.cell;
-    let selection = ctx
+    let (selection, budget) = ctx
         .plan
         .config
         .teacher
         .as_ref()
+        .zip(ctx.budget.completion)
         .ok_or_else(|| TeacherError::Parse("teacher selection missing".to_owned()))?;
     let anchors = anchor_pack(ctx.plan, cell);
     let allowlist: BTreeSet<(String, String)> = anchors
@@ -196,7 +197,13 @@ fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherEr
         ctx.plan
             .gold
             .exemplars(cell.format, cell.domain, selection.exemplars_per_prompt);
-    let prompt = build_prompt(cell, &anchors, &exemplars, selection)?;
+    let prompt = build_prompt_with_limit(
+        cell,
+        &anchors,
+        &exemplars,
+        selection,
+        budget.max_output_tokens,
+    )?;
     Ok(TeacherSetup {
         selection,
         allowlist,
@@ -317,7 +324,7 @@ fn request_completion(
         model: pin.model_id.clone(),
         system: ctx.prompt.system.clone(),
         user: ctx.prompt.user.clone(),
-        max_tokens: ctx.selection.max_output_tokens,
+        max_tokens: ctx.prompt.max_output_tokens,
         temperature: ctx.selection.temperature,
         // Fold every batch-seed bit into the API seed so a new --seed asks
         // for a fresh sample where the serving provider honors seeds. The
@@ -351,13 +358,13 @@ fn request_completion(
         ctx.fail(Some(id_text.to_owned()), stage, vec![e.to_string()])
     })?;
     let actual_tokens = completion_tokens(&completion.content);
-    if actual_tokens > ctx.selection.max_output_tokens {
+    if actual_tokens > request.max_tokens {
         return Err(ctx.fail(
             Some(id_text.to_owned()),
             "teacher_budget",
             vec![format!(
                 "completion used {actual_tokens} tokens; limit {}",
-                ctx.selection.max_output_tokens
+                request.max_tokens
             )],
         ));
     }

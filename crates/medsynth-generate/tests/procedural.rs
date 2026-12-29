@@ -27,6 +27,7 @@ fn cell(domain: Domain, tier: Tier, subdomain: Subdomain, template: &str) -> Tar
         subdomain,
         resolved_attempts: 0,
         in_flight_attempts: 0,
+        max_output_tokens: None,
     }
 }
 
@@ -143,6 +144,7 @@ fn fact_keys_come_from_the_anchored_fact() {
             subdomain: fact.subdomain,
             resolved_attempts: 0,
             in_flight_attempts: 0,
+            max_output_tokens: None,
         };
         for seed in 0..30u64 {
             let record = build_calc(fact.id, &cell, seed);

@@ -12,8 +12,8 @@ pub use client::{
 };
 pub use parse::{RecordStamp, TeacherContent, build_record, parse_completion_json};
 pub use pin::{PinLane, TeacherPin, TeacherPinRegistry};
-pub(crate) use prompt::count_tokens;
 pub use prompt::{AnchorPoint, BuiltPrompt, build_prompt};
+pub(crate) use prompt::{build_prompt_with_limit, count_tokens};
 
 use std::fmt;
 
