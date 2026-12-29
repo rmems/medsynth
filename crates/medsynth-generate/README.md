@@ -131,6 +131,7 @@ for every attempt in that cell. Omitted overrides inherit the teacher setting
 `"max_output_tokens": 4096` on a vignette cell and `"max_output_tokens": 3072`
 on a tutoring cell to keep the MCQ budget at 1,200.
 
+Omit the field to inherit the teacher limit. Explicit null is invalid.
 Overrides accept integers from 1 through 4,096. The upper bound limits
 per-request cost exposure to the largest completion allowance exercised with
 the [pinned DeepSeek OpenRouter request](../../reports/deepseek-pilot/EXPERIMENT-4096-2026-11-28.md).

@@ -14,6 +14,11 @@ use crate::matrix::{CellKey, CoverageMatrix, domain_slug};
 /// Largest completion cap exercised in the pinned DeepSeek pilot (#44).
 const MAX_CELL_OUTPUT_TOKENS: u32 = 4096;
 
+// Omitted limits inherit the teacher limit. An explicit null is not an integer.
+fn parse_cell_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(input).map(Some)
+}
+
 /// Which lane a target cell uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,7 +41,11 @@ pub struct TargetCell {
     pub count: u32,
     pub lane: Lane,
     /// Optional teacher completion limit. Omit absent overrides from config hashes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "parse_cell_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub max_output_tokens: Option<u32>,
     /// Procedural template id; required for procedural cells and forbidden
     /// for teacher cells.
@@ -177,6 +186,7 @@ impl RunConfig {
             cell.check_shape(&mut errors);
             cell.check_matrix(matrix, &mut errors);
             cell.check_lane(&mut errors);
+            cell.check_completion_limit(&mut errors);
         }
         self.check_teacher(&mut errors);
         if errors.is_empty() {
@@ -236,20 +246,24 @@ impl TargetCell {
         }
     }
 
-    fn check_lane(&self, errors: &mut Vec<String>) {
-        if let Some(limit) = self.max_output_tokens {
-            if self.lane != Lane::Teacher {
-                errors.push(format!(
-                    "cell `{}`: max_output_tokens requires the teacher lane",
-                    self.label()
-                ));
-            } else if !(1..=MAX_CELL_OUTPUT_TOKENS).contains(&limit) {
-                errors.push(format!(
-                    "cell `{}`: max_output_tokens must be in 1..={MAX_CELL_OUTPUT_TOKENS}",
-                    self.label()
-                ));
-            }
+    fn check_completion_limit(&self, errors: &mut Vec<String>) {
+        let Some(limit) = self.max_output_tokens else {
+            return;
+        };
+        if self.lane != Lane::Teacher {
+            errors.push(format!(
+                "cell `{}`: max_output_tokens requires the teacher lane",
+                self.label()
+            ));
+        } else if !(1..=MAX_CELL_OUTPUT_TOKENS).contains(&limit) {
+            errors.push(format!(
+                "cell `{}`: max_output_tokens must be in 1..={MAX_CELL_OUTPUT_TOKENS}",
+                self.label()
+            ));
         }
+    }
+
+    fn check_lane(&self, errors: &mut Vec<String>) {
         match self.lane {
             Lane::Procedural => {
                 if !self.format.procedural() {

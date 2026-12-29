@@ -59,6 +59,29 @@ struct Exchange {
     pack: Vec<u8>,
 }
 
+fn smoke_selection<'a>(
+    plan: &'a BatchPlan,
+    pin: &TeacherPinEntry,
+) -> Result<&'a crate::config::TeacherSelection> {
+    let config = &plan.config;
+    ensure!(
+        config
+            .cells
+            .iter()
+            .all(|cell| cell.max_output_tokens.is_none()),
+        "Hyperagent smoke packs require a single teacher.max_output_tokens budget"
+    );
+    let selection = config
+        .teacher
+        .as_ref()
+        .context("missing smoke prompt configuration")?;
+    ensure!(
+        selection.pin_id == pin.pin_id,
+        "configured teacher pin must match the selected Hyperagent smoke pin"
+    );
+    Ok(selection)
+}
+
 fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     ensure!(
         HYPERAGENT_MODELS.contains(&model),
@@ -78,22 +101,7 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
     );
 
     let plan = load_plan(paths, None)?;
-    let config = &plan.config;
-    ensure!(
-        config
-            .cells
-            .iter()
-            .all(|cell| cell.max_output_tokens.is_none()),
-        "Hyperagent smoke packs require a single teacher.max_output_tokens budget"
-    );
-    let selection = config
-        .teacher
-        .as_ref()
-        .context("missing smoke prompt configuration")?;
-    ensure!(
-        selection.pin_id == pin.pin_id,
-        "configured teacher pin must match the selected Hyperagent smoke pin"
-    );
+    let selection = smoke_selection(&plan, &pin)?;
     let tasks = smoke_tasks(&plan, &pin, model)?;
     let schemas: BTreeMap<_, Value> = Format::all()
         .into_iter()

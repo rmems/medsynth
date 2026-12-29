@@ -15,8 +15,9 @@ use crate::procedural;
 use crate::record::record_id_for;
 use crate::rng::SeededRng;
 use crate::teacher::{
-    BuiltPrompt, PreparedTeacher, RecordStamp, TeacherClient, TeacherCompletion, TeacherError,
-    TeacherRequest, build_prompt_with_limit, completion_tokens, parse_completion_json,
+    BuiltPrompt, PreparedTeacher, PromptSettings, RecordStamp, TeacherClient, TeacherCompletion,
+    TeacherError, TeacherRequest, build_prompt_with_limit, completion_tokens,
+    parse_completion_json,
 };
 use crate::validate::{ExpectedProvenance, ValidationContext};
 
@@ -201,8 +202,10 @@ fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherEr
         cell,
         &anchors,
         &exemplars,
-        selection,
-        budget.max_output_tokens,
+        PromptSettings {
+            teacher: selection,
+            budget,
+        },
     )?;
     Ok(TeacherSetup {
         selection,

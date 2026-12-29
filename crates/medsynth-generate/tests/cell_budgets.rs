@@ -168,6 +168,8 @@ fn changed_limit_requires_fresh_fulfillment_even_for_a_smaller_override() {
     record(&dir, &key, &tile_content());
     batch["cells"][0]["max_output_tokens"] = json!(1200);
     let same = run(&dir, &batch);
+    // Explicit provenance changes the batch identity even when request bytes agree.
+    assert_ne!(original.manifest.batch_id, same.manifest.batch_id);
     assert_eq!(same.records.len(), 1);
     assert_eq!(requests(dir.path()), std::slice::from_ref(&key));
     assert_eq!(
@@ -190,6 +192,20 @@ fn changed_limit_requires_fresh_fulfillment_even_for_a_smaller_override() {
 }
 
 #[test]
+fn inherited_legacy_limits_are_not_cell_overrides() {
+    let dir = TempDir::new("legacy");
+    let mut batch = config();
+    batch["teacher"]["max_output_tokens"] = json!(5000);
+    let output = run(&dir, &batch);
+    let key = requests(dir.path()).pop().unwrap();
+    let request = read_json(&dir.path().join(format!("{key}.request.json")));
+    assert_eq!(request["max_tokens"], 5000);
+    let cells = serde_json::to_value(&output.manifest.cells).unwrap();
+    assert_eq!(cells[0]["max_output_tokens"], 5000);
+    assert_eq!(cells[0]["max_output_tokens_source"], "teacher");
+}
+
+#[test]
 fn cell_override_bounds_and_invalid_types() {
     let matrix =
         medsynth_generate::CoverageMatrix::load(&common::workspace_root().join("docs/taxonomy.md"))
@@ -203,7 +219,13 @@ fn cell_override_bounds_and_invalid_types() {
             (1..=4096).contains(&limit)
         );
     }
-    for invalid in [json!(-1), json!(0.5), json!("3072"), json!(4294967296_u64)] {
+    for invalid in [
+        json!(null),
+        json!(-1),
+        json!(0.5),
+        json!("3072"),
+        json!(4294967296_u64),
+    ] {
         batch["cells"][0]["max_output_tokens"] = invalid;
         assert!(serde_json::from_value::<medsynth_generate::RunConfig>(batch.clone()).is_err());
     }

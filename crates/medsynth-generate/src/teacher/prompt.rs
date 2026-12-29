@@ -10,7 +10,7 @@ use medsynth_schema::Tier;
 pub use medsynth_schema::hyperagent::count_tokens;
 use serde_json::Value;
 
-use crate::config::{TargetCell, TeacherSelection};
+use crate::config::{CompletionBudget, TargetCell, TeacherSelection};
 use crate::format::Format;
 use crate::teacher::TeacherError;
 
@@ -57,16 +57,22 @@ pub fn build_prompt(
     teacher: &TeacherSelection,
 ) -> Result<BuiltPrompt, TeacherError> {
     let budget = cell.completion_budget(teacher);
-    build_prompt_with_limit(cell, anchors, exemplars, teacher, budget.max_output_tokens)
+    build_prompt_with_limit(cell, anchors, exemplars, PromptSettings { teacher, budget })
+}
+
+pub(crate) struct PromptSettings<'a> {
+    pub teacher: &'a TeacherSelection,
+    pub budget: CompletionBudget,
 }
 
 pub(crate) fn build_prompt_with_limit(
     cell: &TargetCell,
     anchors: &[AnchorPoint],
     exemplars: &[&Value],
-    teacher: &TeacherSelection,
-    max_output_tokens: u32,
+    settings: PromptSettings<'_>,
 ) -> Result<BuiltPrompt, TeacherError> {
+    let teacher = settings.teacher;
+    let max_output_tokens = settings.budget.max_output_tokens;
     let mut user = cell_section(cell);
     user.push_str(&anchor_section(anchors));
     user.push_str(&exemplar_section(exemplars));
