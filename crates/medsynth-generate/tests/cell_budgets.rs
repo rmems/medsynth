@@ -10,7 +10,8 @@ use medsynth_generate::batch::{
 };
 use medsynth_generate::hash::sha256_hex;
 use medsynth_generate::teacher::{
-    PreparedTeacher, RecordedTeacherClient, TeacherClient, TeacherError, completion_tokens,
+    BuiltPrompt, PreparedTeacher, RecordedTeacherClient, TeacherClient, TeacherError, build_prompt,
+    completion_tokens,
 };
 use serde_json::{Value, json};
 
@@ -38,7 +39,10 @@ fn toy_paths(dir: &TempDir, config: &Value) -> PlanPaths {
 }
 
 fn run(dir: &TempDir, config: &Value) -> BatchOutput {
-    let plan = load_plan(&toy_paths(dir, config), None).unwrap();
+    let mut paths = toy_paths(dir, config);
+    paths.teachers =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/teacher/budget-pin.md");
+    let plan = load_plan(&paths, None).unwrap();
     let factory = |_: &PreparedTeacher| -> Result<Box<dyn TeacherClient>, TeacherError> {
         Ok(Box::new(RecordedTeacherClient::new(dir.path().to_owned())?))
     };
@@ -64,6 +68,26 @@ fn requests(dir: &Path) -> Vec<String> {
     }
     keys.sort();
     keys
+}
+
+#[test]
+fn public_prompt_keeps_its_original_fields_with_an_override() {
+    let mut batch = config();
+    batch["cells"][0]["max_output_tokens"] = json!(3072);
+    let parsed: medsynth_generate::RunConfig = serde_json::from_value(batch).unwrap();
+    let teacher = parsed.teacher.unwrap();
+    let BuiltPrompt {
+        system,
+        user,
+        prompt_version,
+        token_count,
+    } = build_prompt(&parsed.cells[0], &[], &[], &teacher).unwrap();
+    assert!(user.contains("Output token budget: 3072."));
+    assert_eq!(prompt_version, teacher.prompt_version);
+    assert_eq!(
+        token_count,
+        completion_tokens(&system) + completion_tokens(&user)
+    );
 }
 
 #[test]
@@ -234,8 +258,17 @@ fn cell_override_bounds_and_invalid_types() {
 #[test]
 fn shared_smoke_pack_rejects_an_override_instead_of_ignoring_it() {
     let dir = TempDir::new("shared-limit");
-    let mut batch = config();
-    batch["teacher"]["pin_id"] = json!("hyperagent-roster-smoke");
+    let mut batch =
+        read_json(&common::workspace_root().join("drafts/hyperagent-smoke/config.json"));
+    // Keep the six-task layout, using only the fictional tile source.
+    for cell in batch["cells"].as_array_mut().unwrap() {
+        cell["domain"] = json!("cpf");
+        cell["subdomain"] = json!("transmission");
+    }
+    let valid = dir.path().join("valid.json");
+    medsynth_generate::hyperagent::export(&toy_paths(&dir, &batch), "DeepSeek V4.1 Flash", &valid)
+        .unwrap();
+    assert_eq!(read_json(&valid)["tasks"].as_array().unwrap().len(), 6);
     batch["cells"][0]["max_output_tokens"] = json!(3072);
     let out = dir.path().join("pack.json");
     let error = medsynth_generate::hyperagent::export(

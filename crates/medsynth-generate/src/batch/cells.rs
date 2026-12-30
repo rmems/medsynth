@@ -174,6 +174,7 @@ pub(super) fn run_teacher_cell(
 /// Everything a teacher cell needs to dispatch requests.
 struct TeacherSetup<'a> {
     selection: &'a TeacherSelection,
+    max_output_tokens: u32,
     allowlist: BTreeSet<(String, String)>,
     prompt: BuiltPrompt,
 }
@@ -209,6 +210,7 @@ fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherEr
     )?;
     Ok(TeacherSetup {
         selection,
+        max_output_tokens: budget.max_output_tokens,
         allowlist,
         prompt,
     })
@@ -238,6 +240,7 @@ fn dispatch_teacher_attempts(
             attempt: ctx.budget.attempt_base + index,
             teacher: run.teacher,
             selection: run.setup.selection,
+            max_output_tokens: run.setup.max_output_tokens,
             prompt: &run.setup.prompt,
             allowlist: &run.setup.allowlist,
         };
@@ -275,6 +278,7 @@ struct AttemptCtx<'a> {
     attempt: u32,
     teacher: &'a TeacherCtx<'a>,
     selection: &'a TeacherSelection,
+    max_output_tokens: u32,
     prompt: &'a BuiltPrompt,
     allowlist: &'a BTreeSet<(String, String)>,
 }
@@ -327,7 +331,7 @@ fn request_completion(
         model: pin.model_id.clone(),
         system: ctx.prompt.system.clone(),
         user: ctx.prompt.user.clone(),
-        max_tokens: ctx.prompt.max_output_tokens,
+        max_tokens: ctx.max_output_tokens,
         temperature: ctx.selection.temperature,
         // Fold every batch-seed bit into the API seed so a new --seed asks
         // for a fresh sample where the serving provider honors seeds. The

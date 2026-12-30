@@ -33,8 +33,6 @@ pub struct BuiltPrompt {
     pub user: String,
     pub prompt_version: String,
     pub token_count: u32,
-    /// The same limit sent to the provider and checked against returned text.
-    pub max_output_tokens: u32,
 }
 
 const SYSTEM_PROMPT: &str = "You draft candidate medical-education records for medsynth. \
@@ -102,7 +100,6 @@ pub(crate) fn build_prompt_with_limit(
         user,
         prompt_version: teacher.prompt_version.clone(),
         token_count,
-        max_output_tokens,
     })
 }
 
