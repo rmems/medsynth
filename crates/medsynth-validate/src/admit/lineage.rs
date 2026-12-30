@@ -65,9 +65,13 @@ pub fn validate_hyperagent_lineage(
 
     // The normal batch loader checks the preserved receipt and return against
     // these same manifest bytes, and replays the pack and exact returned rows.
-    let batch = Batch::load_with_manifest(dir, Some(manifest)).map_err(anyhow::Error::msg)?;
+    let batch = Batch::load_hyperagent_lineage(dir, manifest).map_err(anyhow::Error::msg)?;
+    let artifact_prefix = receipt
+        .artifact_sha256
+        .get(..20)
+        .context("invalid operator receipt artifact digest")?;
     ensure!(
-        batch.batch_id == format!("hyperagent-{}", &receipt.artifact_sha256[..20]),
+        batch.batch_id == format!("hyperagent-{artifact_prefix}"),
         "Hyperagent batch ID does not match the original artifact digest"
     );
     let manifest = batch
@@ -134,8 +138,7 @@ fn check_rights(
                 && entry["sha256"] == record.content_sha256().as_str(),
             "Hyperagent manifest record does not match the replayed draft"
         );
-        check_hyperagent_pin(batch, registry, record, envelope, model)
-            .map_err(anyhow::Error::msg)?;
+        check_hyperagent_pin(batch, registry, record, envelope).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }
@@ -148,6 +151,7 @@ fn check_direct_metadata(entry: &Value) -> Result<()> {
             "session_id",
             "session_file",
             "session_sha256",
+            "raw_trace_id",
             "response_sha256",
         ]
         .iter()

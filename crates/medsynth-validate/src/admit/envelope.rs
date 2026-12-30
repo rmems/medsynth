@@ -164,7 +164,7 @@ fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdi
     if !ctx.batch.has_anchor_receipts() {
         return Verdict::reject("Hyperagent batch is missing anchor receipts");
     }
-    match check_hyperagent_pin(ctx.batch, ctx.teacher_registry, record, envelope, model) {
+    match check_hyperagent_pin(ctx.batch, ctx.teacher_registry, record, envelope) {
         Ok(()) => Verdict::Pass,
         Err(reason) => Verdict::reject(reason),
     }
@@ -200,7 +200,6 @@ pub(super) fn check_hyperagent_pin(
     registry: &TeacherPinRegistry,
     record: &DraftRecord,
     envelope: &Value,
-    model: &str,
 ) -> Result<(), String> {
     if let Some(reason) =
         envelope_consistent(record, envelope).or_else(|| trusted_pin_consistent(registry, envelope))
@@ -216,10 +215,12 @@ pub(super) fn check_hyperagent_pin(
         return Err("Hyperagent rights envelope pin differs from the exported pack".to_owned());
     }
     let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
-    if registry
-        .get(pin_id)
-        .is_none_or(|pin| !pin.entry.permits_hyperagent_smoke(model))
-    {
+    let approved = batch.hyperagent_model().is_some_and(|model| {
+        registry
+            .get(pin_id)
+            .is_some_and(|pin| pin.entry.permits_hyperagent_smoke(model))
+    });
+    if !approved {
         return Err("missing trusted Hyperagent channel smoke approval".to_owned());
     }
     Ok(())

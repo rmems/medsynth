@@ -127,6 +127,20 @@ fn lineage_fixture(name: &str) -> Harness {
     let digest = manifest["artifact_sha256"].as_str().unwrap();
     manifest["batch_id"] = json!(format!("hyperagent-{}", &digest[..20]));
     manifest["manifest_version"] = json!(1);
+    for format in ["mcq", "case_vignette", "tutoring_example"] {
+        let mut shard = String::new();
+        for record in manifest["records"].as_array().unwrap() {
+            if record["format"] == format {
+                let id = record["id"].as_str().unwrap();
+                let file = batch.join(format).join(format!("{id}.json"));
+                shard.push_str(&fs::read_to_string(&file).unwrap());
+                shard.push('\n');
+                fs::remove_file(file).unwrap();
+            }
+        }
+        fs::remove_dir(batch.join(format)).unwrap();
+        fs::write(batch.join(format!("{format}.jsonl")), shard).unwrap();
+    }
     fs::write(&manifest_path, manifest.to_string()).unwrap();
     fs::copy(
         batch.join("operator-receipt.original"),
@@ -207,6 +221,21 @@ fn lineage_refuses_changed_original_and_unmatched_operator_receipt() {
         assert_lineage_refused(&harness.dir, reason);
         fs::write(&file, original).unwrap();
     }
+}
+
+#[test]
+fn lineage_bounds_imported_shards_before_replay() {
+    let harness = lineage_fixture("hyperagent-lineage-shard-bounds");
+    let shard = harness.dir.join("batch/mcq.jsonl");
+    let drafts = fs::read_to_string(&shard).unwrap();
+    fs::write(&shard, format!("{drafts}{drafts}")).unwrap();
+    assert_lineage_refused(&harness.dir, "expected two Hyperagent drafts");
+
+    let limit = medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES as usize;
+    let mut oversized = drafts;
+    oversized.extend(std::iter::repeat_n(' ', limit));
+    fs::write(&shard, oversized).unwrap();
+    assert_lineage_refused(&harness.dir, "exchange byte limit");
 }
 
 #[test]

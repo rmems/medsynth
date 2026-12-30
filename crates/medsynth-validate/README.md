@@ -154,7 +154,8 @@ sample-item landscape before the 300-record v0.1 audit can be called complete.
 
 Run the lineage check locally with the quarantined output of
 `medsynth-generate hyperagent-import` and the independently recorded receipt
-from the original exchange. Use the trusted teacher registry snapshot for the
+from the original exchange. The receipt must include the observed drafting
+run ID. Use the trusted teacher registry snapshot for the
 run if the registry has changed.
 
 ```sh

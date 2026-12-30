@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
+use medsynth_schema::hyperagent::{
+    MAX_EXCHANGE_BYTES, Receipt, ReturnedManifest, ReturnedRow, read_exchange_file,
+};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -85,11 +87,6 @@ impl Batch {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
         };
-        Self::load_with_manifest(dir, manifest)
-    }
-
-    pub(super) fn load_with_manifest(dir: &Path, manifest: Option<Value>) -> Result<Self, String> {
-        check_manifest_sections(manifest.as_ref(), &dir.join("manifest.json"))?;
         let mut files = Vec::new();
         walk(dir, dir, &mut files).map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
         files.sort();
@@ -99,7 +96,35 @@ impl Batch {
             let rel = file.strip_prefix(dir).unwrap_or(&file).to_path_buf();
             records.extend(load_record_file(&file, &rel)?);
         }
+        Self::from_records(dir, manifest, records)
+    }
 
+    /// Lineage takes the three bounded shards written by the smoke importer.
+    pub(super) fn load_hyperagent_lineage(dir: &Path, manifest: Value) -> Result<Self, String> {
+        let mut records = Vec::new();
+        let mut shard_bytes = 0;
+        for format in Format::all() {
+            let name = format!("{}.jsonl", format.slug());
+            let bytes = read_exchange_file(&dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+            shard_bytes += bytes.len() as u64;
+            if shard_bytes > MAX_EXCHANGE_BYTES {
+                return Err("Hyperagent shards exceed the exchange byte limit".to_owned());
+            }
+            let text = String::from_utf8(bytes).map_err(|e| format!("{name}: {e}"))?;
+            if text.lines().take(3).count() != 2 {
+                return Err(format!("{name}: expected two Hyperagent drafts"));
+            }
+            records.extend(parse_record_file(Path::new(&name), format, text)?);
+        }
+        Self::from_records(dir, Some(manifest), records)
+    }
+
+    fn from_records(
+        dir: &Path,
+        manifest: Option<Value>,
+        records: Vec<DraftRecord>,
+    ) -> Result<Self, String> {
+        check_manifest_sections(manifest.as_ref(), &dir.join("manifest.json"))?;
         let hyperagent_pack = check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
 
         let batch_id = manifest
@@ -209,6 +234,10 @@ fn load_record_file(file: &Path, rel: &Path) -> Result<Vec<DraftRecord>, String>
     };
     let text =
         fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", rel.display()))?;
+    parse_record_file(rel, format, text)
+}
+
+fn parse_record_file(rel: &Path, format: Format, text: String) -> Result<Vec<DraftRecord>, String> {
     if !rel.extension().is_some_and(|e| e == "jsonl") {
         let value = serde_json::from_str(&text)
             .map_err(|e| format!("{}: invalid JSON: {e}", rel.display()))?;
@@ -439,6 +468,11 @@ fn match_return_rows(records: &[DraftRecord], model: &str, artifact: &[u8]) -> R
             return Err("original Hyperagent row has the wrong channel or model".to_owned());
         }
         let raw = row.record.get();
+        if raw.contains('\r') {
+            return Err(
+                "original Hyperagent record contains an embedded carriage return".to_owned(),
+            );
+        }
         let record: Value = serde_json::from_str(raw)
             .map_err(|e| format!("invalid original Hyperagent record: {e}"))?;
         let matched = record["id"].as_str().and_then(|id| shards.remove(id));
