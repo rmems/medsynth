@@ -191,6 +191,35 @@ OpenRouter 1017 remains a separate fallback route. Preserve the exact model
 the pin, and the original response and session hashes when the operator
 recorded them. When separately authorized Hermes evidence exists, pass the
 original Hermes-route batch manifest and authorized session files to the
-existing Prometheus converter. Verify its receipt against the exact batch
-manifest bytes, rights envelope, and session digest. Keep session material
-private and subject to Prometheus review. [Prometheus Hermes converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md)
+existing [Prometheus Hermes converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md).
+Retain its original report separately from the batch and sessions. Keep all
+three private and record the trusted converter revision used to produce the report.
+
+From the MedSynth root, use a Python environment with the Prometheus converter
+dependencies already installed. Supply the same trusted local Prometheus
+checkout and the authorized archived inputs.
+
+```sh
+python -B scripts/verify_hermes_receipt.py \
+  --prometheus /local/operation-prometheus \
+  --batch-manifest /private/batch/manifest.json \
+  --session-root /private/fulfillment \
+  --recorded-report /private/receipt-store/conversion-report.json
+```
+
+The verifier replays Prometheus's `medsynth-hermes-convert/0.1.0` policy in
+memory. It compares the original report byte for byte, including the exact
+manifest digest, each record's canonical rights-envelope hash, the session
+digest, and the converter decision. Retain the report without reformatting it
+or regenerating it during verification. The operator is responsible for the
+report's independent custody and for session authorization.
+
+- Exit `0` verifies the report when all sessions were accepted by Prometheus.
+- Exit `3` reports a matching receipt as `held` when Prometheus refused any
+  evidence, including missing sessions, orphaned files, or secret findings.
+- Exit `2` indicates a mismatch, missing report, or replay error and emits no receipt.
+
+The receipt prints counts and digests only. Session contents, identifiers, and
+engineering trajectories stay out of the output. The verifier performs no
+network calls and grants no admission, training, or release approval. Direct
+Hyperagent archives without bound sessions use the metadata-only command above.
