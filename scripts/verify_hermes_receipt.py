@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from contextlib import redirect_stderr, redirect_stdout
+from importlib.util import find_spec
 from pathlib import Path
 
 
@@ -13,7 +16,31 @@ class VerificationError(Exception):
     """A verification failure whose message contains no archive data."""
 
 
-def _strict_trajectory_policy_allows(jsonl: bytes) -> bool:
+class ReceiptArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, "Invalid verifier arguments. Run with --help for usage.\n")
+
+
+def _check_prometheus_imports(scripts: Path) -> None:
+    for module, filename in (
+        ("lib", "lib/__init__.py"),
+        ("validate_jsonl", "validate_jsonl.py"),
+        ("lib.hermes_normalize", "lib/hermes_normalize.py"),
+        ("lib.medsynth_hermes_common", "lib/medsynth_hermes_common.py"),
+        ("lib.medsynth_hermes_convert", "lib/medsynth_hermes_convert.py"),
+    ):
+        spec = find_spec(module)
+        if (
+            spec is None
+            or spec.origin is None
+            or Path(spec.origin).resolve() != scripts / filename
+        ):
+            raise VerificationError(
+                "Required modules are missing from the selected Prometheus checkout."
+            )
+
+
+def _strict_trajectory_policy_allows(jsonl: bytes, expected_count: int) -> bool:
     from validate_jsonl import (
         SCHEMA_V0_PATH,
         SCHEMA_V1_PATH,
@@ -22,18 +49,23 @@ def _strict_trajectory_policy_allows(jsonl: bytes) -> bool:
         _schema_validator,
     )
 
+    # Split on the converter's LF delimiter only. Preserve Unicode separators
+    # inside JSON strings and reject a partial serialization or blank row.
+    if not jsonl.endswith(b"\n"):
+        return False
+    lines = jsonl[:-1].decode("utf-8").split("\n")
+    if len(lines) != expected_count:
+        return False
+
     context = _LineValidationContext(
         filename="hermes-replay.jsonl",
         validators=(_schema_validator(SCHEMA_V0_PATH), _schema_validator(SCHEMA_V1_PATH)),
         strict_policy=True,
         seen_ids={},
     )
-    # Split on the converter's LF delimiter only. Preserve Unicode separators
-    # inside JSON strings and keep validator errors out of the receipt and logs.
     return all(
-        not _line_errors(line, lineno, context)
-        for lineno, line in enumerate(jsonl.decode("utf-8").split("\n"), 1)
-        if line
+        line and not _line_errors(line, lineno, context)
+        for lineno, line in enumerate(lines, 1)
     )
 
 
@@ -62,7 +94,7 @@ def _qualify_trajectories(
         return receipt
 
     jsonl = _artifact_jsonl_bytes(artifacts)
-    if not jsonl or not _strict_trajectory_policy_allows(jsonl):
+    if not _strict_trajectory_policy_allows(jsonl, accepted):
         return {**receipt, "hold_reason": "strict_trajectory_policy"}
     return {
         **receipt,
@@ -116,7 +148,7 @@ def _replay_receipt(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReceiptArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--prometheus", type=Path, required=True, help="trusted local checkout")
     parser.add_argument("--batch-manifest", type=Path, required=True, help="original manifest")
     parser.add_argument("--session-root", type=Path, required=True, help="authorized session files")
@@ -125,16 +157,23 @@ def main() -> int:
     sys.dont_write_bytecode = True
     try:
         # Each CLI process uses one trusted local Prometheus checkout.
-        converter_scripts = str(args.prometheus.resolve(strict=True) / "scripts")
-        sys.path.insert(0, converter_scripts)
+        converter_scripts = args.prometheus.resolve(strict=True) / "scripts"
+        sys.path.insert(0, str(converter_scripts))
         try:
-            receipt = _replay_receipt(args.batch_manifest, args.session_root, args.recorded_report)
+            # Upstream helpers can print diagnostics before raising or exiting.
+            with (
+                open(os.devnull, "w", encoding="utf-8") as sink,
+                redirect_stdout(sink),
+                redirect_stderr(sink),
+            ):
+                _check_prometheus_imports(converter_scripts)
+                receipt = _replay_receipt(args.batch_manifest, args.session_root, args.recorded_report)
         finally:
-            sys.path.remove(converter_scripts)
+            sys.path.remove(str(converter_scripts))
     except VerificationError as error:
         print(error, file=sys.stderr)
         return 2
-    except Exception:
+    except (Exception, SystemExit):
         # I/O and converter exceptions can contain private paths or input values.
         print("Unable to replay the Prometheus converter report.", file=sys.stderr)
         return 2

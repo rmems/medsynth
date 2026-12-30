@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,13 +92,14 @@ class HermesReceiptTest(unittest.TestCase):
         )
         return json.loads(self.report.read_bytes())
 
-    def verify(self):
+    def verify(self, *, prometheus=None, extra_args=(), env=None):
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         verifier = Path(__file__).resolve().with_name("verify_hermes_receipt.py")
         result = subprocess.run(
-            [sys.executable, "-B", verifier, *self.archive_args,
-             "--prometheus", self.prometheus, "--recorded-report", self.report],
+            [sys.executable, "-B", verifier, *self.archive_args, "--prometheus",
+             prometheus or self.prometheus, "--recorded-report", self.report, *extra_args],
             cwd=self.root,
+            env=env,
             capture_output=True,
             text=True,
         )
@@ -127,26 +129,51 @@ class HermesReceiptTest(unittest.TestCase):
             "trajectory_jsonl_sha256": digest(self.trajectories.read_bytes()),
         })
 
-    def test_strict_trajectory_policy_refusal_withholds_digest(self):
+    def test_incomplete_or_unsafe_serialization_withholds_digest(self):
         self.write_fixture()
-        self.assertEqual(self.record_report()["accepted_count"], 1)
-        duplicated_jsonl = self.trajectories.read_bytes() * 2
+        second_session = self.sessions / "second.session.json"
+        second_session.write_bytes(self.session.read_bytes().replace(b"fictional-", b"second-"))
+        manifest = json.loads(self.manifest.read_bytes())
+        manifest["rights_envelopes"].append({
+            **manifest["rights_envelopes"][0],
+            "record_id": "second-record",
+            "session_file": second_session.name,
+            "session_sha256": digest(second_session.read_bytes()),
+        })
+        self.manifest.write_bytes(json.dumps(manifest).encode())
+        self.assertEqual(self.record_report()["accepted_count"], 2)
+        result = self.verify()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        jsonl = self.trajectories.read_bytes()
+        self.assertEqual(json.loads(result.stdout)["trajectory_jsonl_sha256"], digest(jsonl))
+        first_line = jsonl.split(b"\n", 1)[0] + b"\n"
+        cases = {
+            "dropped row": first_line,
+            "duplicate ID": first_line * 2,
+            "blank row": first_line + b"\n",
+            "missing final LF": jsonl[:-1],
+            "injected secret": jsonl.replace(
+                b"fictional-trace-content", b"ghp_abcdefghijklmnopqrstuvwxyz123456", 1
+            ),
+            "invalid event kind": jsonl.replace(b'"kind":"output"', b'"kind":"decision"', 1),
+        }
         with mock.patch.object(sys, "path", [str(self.prometheus / "scripts"), *sys.path]):
             from lib import medsynth_hermes_convert
 
-            # Simulate a serialization regression after successful conversion.
-            # Prometheus's real strict validator must reject the duplicate ID.
-            with mock.patch.object(
-                medsynth_hermes_convert, "_artifact_jsonl_bytes", return_value=duplicated_jsonl
-            ):
-                receipt = _replay_receipt(self.manifest, self.sessions, self.report)
-
-        self.assertEqual(receipt["converter_accepted_count"], 1)
-        self.assertEqual(receipt["converter_refused_count"], 0)
-        self.assertEqual(receipt["status"], "held")
-        self.assertEqual(receipt["hold_reason"], "strict_trajectory_policy")
-        self.assertNotIn("trajectory_jsonl_sha256", receipt)
-        self.assertNotIn("fictional", json.dumps(receipt))
+            for case, invalid_jsonl in cases.items():
+                with self.subTest(case=case), mock.patch.object(
+                    medsynth_hermes_convert, "_artifact_jsonl_bytes", return_value=invalid_jsonl
+                ):
+                    self.assertNotEqual(invalid_jsonl, jsonl)
+                    receipt = _replay_receipt(self.manifest, self.sessions, self.report)
+                    self.assertEqual(receipt, {
+                        "status": "held",
+                        "hold_reason": "strict_trajectory_policy",
+                        "batch_manifest_sha256": digest(self.manifest.read_bytes()),
+                        "converter_report_sha256": digest(self.report.read_bytes()),
+                        "converter_accepted_count": 2,
+                        "converter_refused_count": 0,
+                    })
 
     def test_refuses_mutations_to_manifest_rights_session_and_report(self):
         self.write_fixture()
@@ -162,14 +189,16 @@ class HermesReceiptTest(unittest.TestCase):
             with self.subTest(path=path.name):
                 original = path.read_bytes()
                 path.write_bytes(changed)
-                result = self.verify()
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(
-                    result.stderr.strip(),
-                    "Recorded converter report differs from the offline replay.",
-                )
-                path.write_bytes(original)
+                try:
+                    result = self.verify()
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(
+                        result.stderr.strip(),
+                        "Recorded converter report differs from the offline replay.",
+                    )
+                finally:
+                    path.write_bytes(original)
 
     def test_matching_secret_refusal_stays_held(self):
         self.write_fixture("Authorization: Bearer fictional-secret-do-not-echo")
@@ -218,3 +247,38 @@ class HermesReceiptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
         self.assertNotIn(str(self.root), result.stderr)
+
+    def test_unselected_prometheus_checkout_cannot_supply_modules(self):
+        self.write_fixture()
+        self.assertEqual(self.record_report()["accepted_count"], 1)
+        incomplete = self.root / "private-incomplete-checkout"
+        (incomplete / "scripts").mkdir(parents=True)
+        ambient_path = os.pathsep.join(filter(None, (
+            str(self.prometheus / "scripts"), os.environ.get("PYTHONPATH"),
+        )))
+        result = self.verify(prometheus=incomplete, env={**os.environ, "PYTHONPATH": ambient_path})
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(
+            result.stderr.strip(),
+            "Required modules are missing from the selected Prometheus checkout.",
+        )
+
+    def test_missing_strict_schema_redacts_upstream_diagnostics(self):
+        self.write_fixture()
+        self.assertEqual(self.record_report()["accepted_count"], 1)
+        incomplete = self.root / "private-incomplete-checkout"
+        shutil.copytree(self.prometheus / "scripts", incomplete / "scripts",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(self.prometheus / "schemas", incomplete / "schemas")
+        (incomplete / "schemas" / "pr_trajectory.schema.json").unlink()
+        result = self.verify(prometheus=incomplete)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip(), "Unable to replay the Prometheus converter report.")
+
+    def test_invalid_arguments_do_not_echo_private_path(self):
+        result = self.verify(extra_args=(str(self.root / "private-archive.json"),))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip(), "Invalid verifier arguments. Run with --help for usage.")

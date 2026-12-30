@@ -16,8 +16,9 @@ Planned:
 Prometheus converter, verifies an independently retained report and applies
 strict trajectory validation in memory before reporting a JSONL digest. See the
 [owner-operated handoff](../crates/medsynth-validate/README.md#owner-operated-handoff).
-Run its integration tests with the converter's Python dependencies available
-and `MEDSYNTH_TEST_PROMETHEUS` set to the trusted local checkout.
+From the MedSynth root, run its integration tests with the converter's Python
+dependencies available and `MEDSYNTH_TEST_PROMETHEUS` set to the trusted local
+checkout.
 
 ```sh
 python -B -m unittest discover -s scripts -p 'test_*.py'
