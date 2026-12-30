@@ -19,6 +19,7 @@ fn base_cell() -> TargetCell {
         subdomain: Subdomain::AnimalStructure,
         resolved_attempts: 0,
         in_flight_attempts: 0,
+        max_output_tokens: None,
     }
 }
 
@@ -53,6 +54,16 @@ fn valid_procedural_config_passes() {
     config(vec![base_cell()])
         .validate_against(&matrix())
         .unwrap();
+}
+
+#[test]
+fn procedural_cells_reject_completion_budgets() {
+    let mut cell = base_cell();
+    cell.max_output_tokens = Some(1200);
+    assert_invalid(
+        &config(vec![cell]),
+        "max_output_tokens requires the teacher lane",
+    );
 }
 
 #[test]

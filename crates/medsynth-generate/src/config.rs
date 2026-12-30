@@ -11,6 +11,14 @@ use crate::error::GenerateError;
 use crate::format::Format;
 use crate::matrix::{CellKey, CoverageMatrix, domain_slug};
 
+/// Largest completion cap exercised in the pinned DeepSeek pilot (#44).
+const MAX_CELL_OUTPUT_TOKENS: u32 = 4096;
+
+// Omitted limits inherit the teacher limit. An explicit null is not an integer.
+fn parse_cell_limit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(input).map(Some)
+}
+
 /// Which lane a target cell uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +40,13 @@ pub struct TargetCell {
     /// Drafts requested for this cell. Must not exceed the matrix target.
     pub count: u32,
     pub lane: Lane,
+    /// Optional teacher completion limit. Omit absent overrides from config hashes.
+    #[serde(
+        default,
+        deserialize_with = "parse_cell_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_output_tokens: Option<u32>,
     /// Procedural template id; required for procedural cells and forbidden
     /// for teacher cells.
     #[serde(default)]
@@ -48,6 +63,19 @@ pub struct TargetCell {
 }
 
 impl TargetCell {
+    pub(crate) fn completion_budget(&self, teacher: &TeacherSelection) -> CompletionBudget {
+        match self.max_output_tokens {
+            Some(limit) => CompletionBudget {
+                max_output_tokens: limit,
+                max_output_tokens_source: BudgetSource::Cell,
+            },
+            None => CompletionBudget {
+                max_output_tokens: teacher.max_output_tokens,
+                max_output_tokens_source: BudgetSource::Teacher,
+            },
+        }
+    }
+
     pub fn key(&self) -> CellKey {
         CellKey {
             domain: self.domain,
@@ -63,6 +91,19 @@ impl TargetCell {
     pub fn subdomain_slug(&self) -> &'static str {
         subdomain_slug(self.subdomain)
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CompletionBudget {
+    pub max_output_tokens: u32,
+    pub max_output_tokens_source: BudgetSource,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetSource {
+    Teacher,
+    Cell,
 }
 
 /// The batch configuration file.
@@ -145,6 +186,7 @@ impl RunConfig {
             cell.check_shape(&mut errors);
             cell.check_matrix(matrix, &mut errors);
             cell.check_lane(&mut errors);
+            cell.check_completion_limit(&mut errors);
         }
         self.check_teacher(&mut errors);
         if errors.is_empty() {
@@ -201,6 +243,23 @@ impl TargetCell {
                 "cell `{}` is not in the taxonomy §5 matrix",
                 self.label()
             )),
+        }
+    }
+
+    fn check_completion_limit(&self, errors: &mut Vec<String>) {
+        let Some(limit) = self.max_output_tokens else {
+            return;
+        };
+        if self.lane != Lane::Teacher {
+            errors.push(format!(
+                "cell `{}`: max_output_tokens requires the teacher lane",
+                self.label()
+            ));
+        } else if !(1..=MAX_CELL_OUTPUT_TOKENS).contains(&limit) {
+            errors.push(format!(
+                "cell `{}`: max_output_tokens must be in 1..={MAX_CELL_OUTPUT_TOKENS}",
+                self.label()
+            ));
         }
     }
 

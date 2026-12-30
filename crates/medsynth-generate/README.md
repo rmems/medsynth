@@ -123,6 +123,36 @@ The output directory **must not be under `data/`**. Admitted records belong in
   exemplar count, and temperature have defaults.
 - The subdomain must belong to the domain (taxonomy §3.2).
 
+### Completion limits for recorded teacher requests
+
+Set `max_output_tokens` on a teacher cell to override `teacher.max_output_tokens`
+for every attempt in that cell. Omitted overrides inherit the teacher setting
+(default 1,200). For example, with a 1,200-token default, set
+`"max_output_tokens": 4096` on a vignette cell and `"max_output_tokens": 3072`
+on a tutoring cell to keep the MCQ budget at 1,200.
+
+Omit the field to inherit the teacher limit. Explicit null is invalid.
+Overrides accept integers from 1 through 4,096. The upper bound limits
+per-request cost exposure to the largest completion allowance exercised with
+the [pinned DeepSeek OpenRouter request](../../reports/deepseek-pilot/EXPERIMENT-4096-2026-11-28.md).
+The [tutoring experiment](../../reports/deepseek-pilot/EXPERIMENT-3072-TUTORING-2026-11-28.md)
+records token usage and cost for all three settings. This is a pilot policy.
+Provider limits and pricing depend on the selected pin. Existing teacher-level
+limits retain their positive-integer rule. Procedural cells reject overrides.
+The direct Hyperagent smoke pack requires one shared limit across its tasks.
+
+The generator puts the effective limit in the prompt and the request's
+`max_tokens`. The provider applies its own tokenizer and completion accounting,
+which can include reasoning tokens. Before parsing, the local check counts
+only returned message content with `cl100k_base`. A count above the limit
+drops the attempt at `teacher_budget`. The local count cannot establish
+billable usage or detect every provider truncation.
+
+Changing the effective limit changes the request bytes and fulfillment key.
+Supply a fresh response and any required sidecars for that key. Omitting
+the override preserves existing request bytes. An explicit override equal
+to the inherited value changes config provenance but keeps the request key.
+
 ## Manifest
 
 `manifest.json` is written beside the JSONL shards. It carries:
@@ -135,6 +165,10 @@ The output directory **must not be under `data/`**. Admitted records belong in
 - per-cell `matrix_target`, `requested`, `resolved_attempts`,
   `in_flight_attempts`, `budget_cap`, `dispatched`, `produced`, `dropped`,
   `budget_limited`, and `escalated`;
+- for teacher cells, `max_output_tokens` and `max_output_tokens_source`
+  (`teacher` or `cell`), including filtered or refused cells. Older version 1
+  manifests omit these fields. For those teacher cells, read the limit from
+  `config.teacher.max_output_tokens` in the archived manifest;
 - per-record SHA-256 of the exact compact JSON line, plus the JSONL filename;
 - `dropped_by_self_validation` and `dropped_by_generation`, with per-draft
   reasons and stages;

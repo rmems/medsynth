@@ -44,6 +44,7 @@ fn teacher_cell(domain: Domain, format: Format, tier: Tier, subdomain: Subdomain
         subdomain,
         resolved_attempts: 0,
         in_flight_attempts: 0,
+        max_output_tokens: None,
     }
 }
 

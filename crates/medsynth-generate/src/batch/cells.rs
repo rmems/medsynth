@@ -15,8 +15,9 @@ use crate::procedural;
 use crate::record::record_id_for;
 use crate::rng::SeededRng;
 use crate::teacher::{
-    BuiltPrompt, PreparedTeacher, RecordStamp, TeacherClient, TeacherCompletion, TeacherError,
-    TeacherRequest, build_prompt, completion_tokens, parse_completion_json,
+    BuiltPrompt, PreparedTeacher, PromptSettings, RecordStamp, TeacherClient, TeacherCompletion,
+    TeacherError, TeacherRequest, build_prompt_with_limit, completion_tokens,
+    parse_completion_json,
 };
 use crate::validate::{ExpectedProvenance, ValidationContext};
 
@@ -173,6 +174,7 @@ pub(super) fn run_teacher_cell(
 /// Everything a teacher cell needs to dispatch requests.
 struct TeacherSetup<'a> {
     selection: &'a TeacherSelection,
+    max_output_tokens: u32,
     allowlist: BTreeSet<(String, String)>,
     prompt: BuiltPrompt,
 }
@@ -181,11 +183,12 @@ struct TeacherSetup<'a> {
 /// failure is reported as a lane error by the caller.
 fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherError> {
     let cell = ctx.cell;
-    let selection = ctx
+    let (selection, budget) = ctx
         .plan
         .config
         .teacher
         .as_ref()
+        .zip(ctx.budget.completion)
         .ok_or_else(|| TeacherError::Parse("teacher selection missing".to_owned()))?;
     let anchors = anchor_pack(ctx.plan, cell);
     let allowlist: BTreeSet<(String, String)> = anchors
@@ -196,9 +199,18 @@ fn teacher_setup<'a>(ctx: &'a CellCtx<'a>) -> Result<TeacherSetup<'a>, TeacherEr
         ctx.plan
             .gold
             .exemplars(cell.format, cell.domain, selection.exemplars_per_prompt);
-    let prompt = build_prompt(cell, &anchors, &exemplars, selection)?;
+    let prompt = build_prompt_with_limit(
+        cell,
+        &anchors,
+        &exemplars,
+        PromptSettings {
+            teacher: selection,
+            budget,
+        },
+    )?;
     Ok(TeacherSetup {
         selection,
+        max_output_tokens: budget.max_output_tokens,
         allowlist,
         prompt,
     })
@@ -228,6 +240,7 @@ fn dispatch_teacher_attempts(
             attempt: ctx.budget.attempt_base + index,
             teacher: run.teacher,
             selection: run.setup.selection,
+            max_output_tokens: run.setup.max_output_tokens,
             prompt: &run.setup.prompt,
             allowlist: &run.setup.allowlist,
         };
@@ -265,6 +278,7 @@ struct AttemptCtx<'a> {
     attempt: u32,
     teacher: &'a TeacherCtx<'a>,
     selection: &'a TeacherSelection,
+    max_output_tokens: u32,
     prompt: &'a BuiltPrompt,
     allowlist: &'a BTreeSet<(String, String)>,
 }
@@ -317,7 +331,7 @@ fn request_completion(
         model: pin.model_id.clone(),
         system: ctx.prompt.system.clone(),
         user: ctx.prompt.user.clone(),
-        max_tokens: ctx.selection.max_output_tokens,
+        max_tokens: ctx.max_output_tokens,
         temperature: ctx.selection.temperature,
         // Fold every batch-seed bit into the API seed so a new --seed asks
         // for a fresh sample where the serving provider honors seeds. The
@@ -345,13 +359,13 @@ fn request_completion(
         ctx.fail(Some(id_text.to_owned()), stage, vec![e.to_string()])
     })?;
     let actual_tokens = completion_tokens(&completion.content);
-    if actual_tokens > ctx.selection.max_output_tokens {
+    if actual_tokens > request.max_tokens {
         return Err(ctx.fail(
             Some(id_text.to_owned()),
             "teacher_budget",
             vec![format!(
                 "completion used {actual_tokens} tokens; limit {}",
-                ctx.selection.max_output_tokens
+                request.max_tokens
             )],
         ));
     }
