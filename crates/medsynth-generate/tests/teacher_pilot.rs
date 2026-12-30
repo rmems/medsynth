@@ -87,6 +87,20 @@ fn fulfill_requests(dir: &Path, endpoints: Option<&[Value]>, sidecar: Option<&st
     }
 }
 
+fn count_requests(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".request.json")
+        })
+        .count()
+}
+
 #[test]
 fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
     let config_path = workspace_root().join("drafts/deepseek-pilot/config.json");
@@ -105,18 +119,7 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
 
     let first = execute(&plan, &options).unwrap();
     assert!(first.lane_error.is_some());
-    let request_count = std::fs::read_dir(fulfillment.path())
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".request.json")
-        })
-        .count();
-    assert_eq!(request_count, 6);
+    assert_eq!(count_requests(fulfillment.path()), 6);
 
     fulfill_requests(
         fulfillment.path(),
@@ -127,9 +130,16 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
         None,
     );
     let output = execute(&plan, &options).unwrap();
-    assert!(output.lane_error.is_none());
-    assert_eq!(output.records.len(), 6);
-    assert_eq!(output.manifest.rights_envelopes.len(), 6);
+    assert_eq!(
+        (
+            output.lane_error.is_some(),
+            output.records.len(),
+            output.manifest.rights_envelopes.len(),
+            output.manifest.dropped_by_self_validation,
+            output.manifest.dropped_by_generation,
+        ),
+        (false, 6, 6, 0, 0)
+    );
     assert!(
         output
             .manifest
@@ -137,27 +147,48 @@ fn recorded_teacher_replay_produces_schema_valid_drafts_across_all_formats() {
             .iter()
             .all(|envelope| envelope.serving_vendor == "DeepSeek")
     );
-    assert_eq!(output.manifest.dropped_by_self_validation, 0);
-    assert_eq!(output.manifest.dropped_by_generation, 0);
     let formats: BTreeSet<_> = output
         .records
         .iter()
         .map(|record| record.record.format().slug())
         .collect();
-    assert_eq!(
-        formats,
-        BTreeSet::from(["case_vignette", "mcq", "tutoring_example"])
-    );
-    assert!(output.records.iter().all(|record| {
+    let all_unverified = output.records.iter().all(|record| {
         record.record.verification_status() == medsynth_schema::VerificationStatus::Unverified
-    }));
+    });
+    assert_eq!(
+        (formats, all_unverified),
+        (
+            BTreeSet::from(["case_vignette", "mcq", "tutoring_example"]),
+            true
+        )
+    );
+}
+
+enum ProviderRejection {
+    MissingMetadata,
+    PinMismatch,
+    MultipleSelections,
+    MissingSelectedProvider,
+}
+
+impl ProviderRejection {
+    fn expected_diagnostic(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MissingMetadata => ("rights_envelope", "lacks routing vendor metadata"),
+            Self::PinMismatch => ("rights_envelope", "does not match pinned provider"),
+            Self::MultipleSelections => ("teacher_response", "multiple selected endpoints"),
+            Self::MissingSelectedProvider => (
+                "teacher_response",
+                "selected OpenRouter endpoint lacks a provider",
+            ),
+        }
+    }
 }
 
 fn assert_provider_drop(
     endpoints: Option<&[Value]>,
     sidecar: Option<&str>,
-    stage: &str,
-    reason: &str,
+    rejection: ProviderRejection,
 ) {
     let config_path = workspace_root().join("drafts/deepseek-pilot/config.json");
     let plan = load_plan(&plan_paths(&config_path), None).unwrap();
@@ -174,10 +205,17 @@ fn assert_provider_drop(
     assert!(execute(&plan, &options).unwrap().lane_error.is_some());
     fulfill_requests(fulfillment.path(), endpoints, sidecar);
     let output = execute(&plan, &options).unwrap();
-    assert!(output.lane_error.is_none());
-    assert!(output.records.is_empty(), "{endpoints:?}");
-    assert!(output.manifest.rights_envelopes.is_empty());
-    assert_eq!(output.manifest.dropped.len(), 6);
+    assert_eq!(
+        (
+            output.lane_error.is_some(),
+            output.records.len(),
+            output.manifest.rights_envelopes.len(),
+            output.manifest.dropped.len()
+        ),
+        (false, 0, 0, 6),
+        "{endpoints:?}"
+    );
+    let (stage, reason) = rejection.expected_diagnostic();
     for drop in &output.manifest.dropped {
         assert_eq!(drop.stage, stage, "{endpoints:?}");
         assert!(
@@ -190,17 +228,11 @@ fn assert_provider_drop(
 
 #[test]
 fn recorded_teacher_drops_wrong_or_missing_openrouter_provider() {
-    assert_provider_drop(
-        None,
-        None,
-        "rights_envelope",
-        "lacks routing vendor metadata",
-    );
+    assert_provider_drop(None, None, ProviderRejection::MissingMetadata);
     assert_provider_drop(
         Some(&[json!({"provider": "Wafer", "selected": true})]),
         Some("deepseek"),
-        "rights_envelope",
-        "does not match pinned provider",
+        ProviderRejection::PinMismatch,
     );
 }
 
@@ -211,8 +243,7 @@ fn recorded_teacher_rejects_multiple_selected_openrouter_endpoints_in_both_order
         assert_provider_drop(
             Some(&endpoints),
             Some("deepseek"),
-            "teacher_response",
-            "multiple selected endpoints",
+            ProviderRejection::MultipleSelections,
         );
     }
 }
@@ -226,27 +257,32 @@ fn recorded_teacher_rejects_selected_openrouter_endpoint_without_provider() {
         assert_provider_drop(
             Some(&[endpoint]),
             Some("deepseek"),
-            "teacher_response",
-            "selected OpenRouter endpoint lacks a provider",
+            ProviderRejection::MissingSelectedProvider,
         );
     }
+}
+
+const DISPLAY_NAME: &str = "Fictional Serving Provider";
+
+fn multiword_provider_paths(registry: &TempDir) -> medsynth_generate::batch::PlanPaths {
+    let mut paths = plan_paths(&workspace_root().join("drafts/deepseek-pilot/config.json"));
+    let teacher_docs = std::fs::read_to_string(&paths.teachers).unwrap();
+    paths.teachers = registry.path().join("teachers.md");
+    std::fs::write(
+        &paths.teachers,
+        teacher_docs.replace(
+            "serving_provider_name:** `DeepSeek`",
+            &format!("serving_provider_name:** `{DISPLAY_NAME}`"),
+        ),
+    )
+    .unwrap();
+    paths
 }
 
 #[test]
 fn recorded_teacher_uses_bound_sidecar_without_a_selected_endpoint() {
     let registry = TempDir::new("teacher-pilot-multiword-pin");
-    let mut paths = plan_paths(&workspace_root().join("drafts/deepseek-pilot/config.json"));
-    let teacher_docs = std::fs::read_to_string(&paths.teachers).unwrap();
-    paths.teachers = registry.path().join("teachers.md");
-    let display_name = "Fictional Serving Provider";
-    std::fs::write(
-        &paths.teachers,
-        teacher_docs.replace(
-            "serving_provider_name:** `DeepSeek`",
-            &format!("serving_provider_name:** `{display_name}`"),
-        ),
-    )
-    .unwrap();
+    let paths = multiword_provider_paths(&registry);
     let plan = load_plan(&paths, None).unwrap();
     let fulfillment = TempDir::new("teacher-pilot-bound-sidecar");
     let factory = |_: &PreparedTeacher| -> Result<Box<dyn TeacherClient>, TeacherError> {
@@ -259,16 +295,21 @@ fn recorded_teacher_uses_bound_sidecar_without_a_selected_endpoint() {
         teacher_client_factory: &factory,
     };
     assert!(execute(&plan, &options).unwrap().lane_error.is_some());
-    for vendor in [display_name, "deepseek"] {
+    for vendor in [DISPLAY_NAME, "deepseek"] {
         fulfill_requests(
             fulfillment.path(),
             Some(&[json!({"provider": "Wafer", "selected": false})]),
             Some(vendor),
         );
         let output = execute(&plan, &options).unwrap();
-        assert!(output.lane_error.is_none());
-        assert_eq!(output.records.len(), 6);
-        assert_eq!(output.manifest.rights_envelopes.len(), 6);
+        assert_eq!(
+            (
+                output.lane_error.is_some(),
+                output.records.len(),
+                output.manifest.rights_envelopes.len()
+            ),
+            (false, 6, 6)
+        );
         assert!(
             output
                 .manifest
@@ -281,12 +322,17 @@ fn recorded_teacher_uses_bound_sidecar_without_a_selected_endpoint() {
     fulfill_requests(
         fulfillment.path(),
         Some(&[json!({"provider": "Wafer", "selected": true})]),
-        Some(display_name),
+        Some(DISPLAY_NAME),
     );
     let output = execute(&plan, &options).unwrap();
-    assert!(output.records.is_empty());
-    assert!(output.manifest.rights_envelopes.is_empty());
-    assert_eq!(output.manifest.dropped.len(), 6);
+    assert_eq!(
+        (
+            output.records.len(),
+            output.manifest.rights_envelopes.len(),
+            output.manifest.dropped.len()
+        ),
+        (0, 0, 6)
+    );
     assert!(output.manifest.dropped.iter().all(|drop| {
         drop.stage == "rights_envelope"
             && drop
