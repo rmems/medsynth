@@ -38,12 +38,27 @@ def _strict_trajectory_policy_allows(jsonl: bytes) -> bool:
 
 
 def _qualify_trajectories(
-    receipt: dict[str, str | int], artifacts: list[dict]
+    artifacts: list[dict], report: dict, report_sha256: str
 ) -> dict[str, str | int]:
     from lib.hermes_normalize import sha256_bytes
     from lib.medsynth_hermes_convert import _artifact_jsonl_bytes
 
-    if receipt["converter_refused_count"]:
+    accepted = report["accepted_count"]
+    refused = report["refused_count"]
+    decisions = report["records"]
+    if not decisions:
+        raise VerificationError("Prometheus returned no conversion decisions.")
+    if (accepted, accepted + refused) != (len(artifacts), len(decisions)):
+        raise VerificationError("Prometheus returned inconsistent conversion decisions.")
+
+    receipt = {
+        "status": "held",
+        "batch_manifest_sha256": report["batch_manifest_sha256"],
+        "converter_report_sha256": report_sha256,
+        "converter_accepted_count": accepted,
+        "converter_refused_count": refused,
+    }
+    if refused:
         return receipt
 
     jsonl = _artifact_jsonl_bytes(artifacts)
@@ -94,26 +109,10 @@ def _replay_receipt(
             boundary=boundary,
         )
     )
-    manifest_digest = sha256_bytes(manifest_bytes)
-    replayed = _build_report(decisions, manifest, manifest_digest)
+    replayed = _build_report(decisions, manifest, sha256_bytes(manifest_bytes))
     if (canonical_dumps(replayed) + "\n").encode("utf-8") != original_report:
         raise VerificationError("Recorded converter report differs from the offline replay.")
-
-    accepted = replayed["accepted_count"]
-    refused = replayed["refused_count"]
-    if not decisions:
-        raise VerificationError("Prometheus returned no conversion decisions.")
-    if (accepted, accepted + refused) != (len(artifacts), len(decisions)):
-        raise VerificationError("Prometheus returned inconsistent conversion decisions.")
-
-    receipt = {
-        "status": "held",
-        "batch_manifest_sha256": manifest_digest,
-        "converter_report_sha256": sha256_bytes(original_report),
-        "converter_accepted_count": accepted,
-        "converter_refused_count": refused,
-    }
-    return _qualify_trajectories(receipt, artifacts)
+    return _qualify_trajectories(artifacts, replayed, sha256_bytes(original_report))
 
 
 def main() -> int:
