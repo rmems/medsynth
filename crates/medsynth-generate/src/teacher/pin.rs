@@ -32,6 +32,9 @@ pub struct TeacherPin {
     /// The dispatch route the external harness uses (for example Merge
     /// Gateway or a provider-direct API).
     pub route: String,
+    /// OpenRouter routing slug and display identity for the serving provider.
+    pub serving_provider_slug: String,
+    pub serving_provider_name: String,
     pub family: String,
     pub variant: String,
     pub model_id: String,
@@ -93,6 +96,12 @@ impl TeacherPin {
                 ("route_terms_date", self.route_terms_date.as_str()),
                 ("route_terms_url", self.route_terms_url.as_str()),
                 ("route_terms_clause", self.route_terms_clause.as_str()),
+            ]));
+        }
+        if self.uses_openrouter() {
+            missing.extend(missing_text_fields([
+                ("serving_provider_slug", self.serving_provider_slug.as_str()),
+                ("serving_provider_name", self.serving_provider_name.as_str()),
             ]));
         }
         missing.extend((self.lane.is_none()).then_some("lane"));
@@ -325,6 +334,8 @@ fn parse_pin(entry: &TeacherPinEntry) -> TeacherPin {
         pin_id: get("pin_id"),
         provider: get("provider"),
         route: get("route"),
+        serving_provider_slug: get("serving_provider_slug"),
+        serving_provider_name: get("serving_provider_name"),
         family: get("family"),
         variant: get("variant"),
         model_id: get("model_id"),
