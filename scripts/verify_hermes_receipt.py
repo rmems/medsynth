@@ -37,6 +37,25 @@ def _strict_trajectory_policy_allows(jsonl: bytes) -> bool:
     )
 
 
+def _qualify_trajectories(
+    receipt: dict[str, str | int], artifacts: list[dict]
+) -> dict[str, str | int]:
+    from lib.hermes_normalize import sha256_bytes
+    from lib.medsynth_hermes_convert import _artifact_jsonl_bytes
+
+    if receipt["converter_refused_count"]:
+        return receipt
+
+    jsonl = _artifact_jsonl_bytes(artifacts)
+    if not jsonl or not _strict_trajectory_policy_allows(jsonl):
+        return {**receipt, "hold_reason": "strict_trajectory_policy"}
+    return {
+        **receipt,
+        "status": "verified_converter_acceptance",
+        "trajectory_jsonl_sha256": sha256_bytes(jsonl),
+    }
+
+
 def _replay_receipt(
     batch_manifest: Path, session_root: Path, recorded_report: Path
 ) -> dict[str, str | int]:
@@ -48,7 +67,6 @@ def _replay_receipt(
         _ConversionInput,
     )
     from lib.medsynth_hermes_convert import (
-        _artifact_jsonl_bytes,
         _convert_documents,
         _parse_batch_manifest,
         _session_file_names,
@@ -95,17 +113,7 @@ def _replay_receipt(
         "converter_accepted_count": accepted,
         "converter_refused_count": refused,
     }
-    if refused:
-        return receipt
-
-    jsonl = _artifact_jsonl_bytes(artifacts)
-    if not jsonl or not _strict_trajectory_policy_allows(jsonl):
-        return {**receipt, "hold_reason": "strict_trajectory_policy"}
-    return {
-        **receipt,
-        "status": "verified_converter_acceptance",
-        "trajectory_jsonl_sha256": sha256_bytes(jsonl),
-    }
+    return _qualify_trajectories(receipt, artifacts)
 
 
 def main() -> int:
