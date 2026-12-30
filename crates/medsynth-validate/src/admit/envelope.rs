@@ -4,9 +4,10 @@
 
 use serde_json::Value;
 
-use super::batch::DraftRecord;
+use super::batch::{Batch, DraftRecord};
 use super::eval::{Ctx, Verdict};
 use super::hash::{normalize_newlines, sha256_str};
+use super::teachers::TeacherPinRegistry;
 
 /// Every field a teacher-lane rights envelope must carry, non-blank.
 const ENVELOPE_FIELDS: &[&str] = &[
@@ -64,7 +65,7 @@ fn intake_recorded_teacher(ctx: &Ctx, record: &DraftRecord, envelope: &Value) ->
     if let Some(reason) = envelope_consistent(record, envelope) {
         return Verdict::reject(reason);
     }
-    match trusted_pin_consistent(ctx, envelope) {
+    match trusted_pin_consistent(ctx.teacher_registry, envelope) {
         Some(reason) => Verdict::reject(reason),
         None => Verdict::Pass,
     }
@@ -93,9 +94,9 @@ fn envelope_consistent(record: &DraftRecord, envelope: &Value) -> Option<String>
 /// The envelope's binding to the trusted teacher registry: the pin must be
 /// listed there, and the hash the envelope carries must be the trusted entry's
 /// hash — not merely the hash of the entry embedded in the envelope itself.
-fn trusted_pin_consistent(ctx: &Ctx, envelope: &Value) -> Option<String> {
+fn trusted_pin_consistent(registry: &TeacherPinRegistry, envelope: &Value) -> Option<String> {
     let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
-    let Some(pin) = ctx.teacher_registry.get(pin_id) else {
+    let Some(pin) = registry.get(pin_id) else {
         return Some(format!(
             "rights envelope pin_id `{pin_id}` is not listed in the trusted teachers registry"
         ));
@@ -163,10 +164,13 @@ fn intake_hyperagent(ctx: &Ctx, record: &DraftRecord, envelope: &Value) -> Verdi
     if !ctx.batch.has_anchor_receipts() {
         return Verdict::reject("Hyperagent batch is missing anchor receipts");
     }
-    check_hyperagent_pin(ctx, record, envelope, model)
+    match check_hyperagent_pin(ctx.batch, ctx.teacher_registry, record, envelope, model) {
+        Ok(()) => Verdict::Pass,
+        Err(reason) => Verdict::reject(reason),
+    }
 }
 
-fn hyperagent_identity_error(
+pub(super) fn hyperagent_identity_error(
     model: &str,
     entry: &Value,
     envelope: &Value,
@@ -191,28 +195,32 @@ fn hyperagent_identity_error(
     None
 }
 
-fn check_hyperagent_pin(ctx: &Ctx, record: &DraftRecord, envelope: &Value, model: &str) -> Verdict {
+pub(super) fn check_hyperagent_pin(
+    batch: &Batch,
+    registry: &TeacherPinRegistry,
+    record: &DraftRecord,
+    envelope: &Value,
+    model: &str,
+) -> Result<(), String> {
     if let Some(reason) =
-        envelope_consistent(record, envelope).or_else(|| trusted_pin_consistent(ctx, envelope))
+        envelope_consistent(record, envelope).or_else(|| trusted_pin_consistent(registry, envelope))
     {
-        return Verdict::reject(reason);
+        return Err(reason);
     }
     if envelope["pin_entry_sha256"].as_str()
-        != ctx
-            .batch
+        != batch
             .hyperagent_pack
             .as_ref()
             .map(|pack| pack.pin_entry_sha256.as_str())
     {
-        return Verdict::reject("Hyperagent rights envelope pin differs from the exported pack");
+        return Err("Hyperagent rights envelope pin differs from the exported pack".to_owned());
     }
     let pin_id = envelope["pin_id"].as_str().unwrap_or_default();
-    if ctx
-        .teacher_registry
+    if registry
         .get(pin_id)
         .is_none_or(|pin| !pin.entry.permits_hyperagent_smoke(model))
     {
-        return Verdict::reject("missing trusted Hyperagent channel smoke approval");
+        return Err("missing trusted Hyperagent channel smoke approval".to_owned());
     }
-    Verdict::Pass
+    Ok(())
 }

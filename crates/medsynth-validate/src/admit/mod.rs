@@ -41,6 +41,7 @@ mod fulfill;
 mod hash;
 mod intake;
 mod key;
+pub mod lineage;
 mod outputs;
 mod pipeline;
 mod published;

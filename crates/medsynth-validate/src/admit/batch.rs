@@ -76,10 +76,6 @@ impl Batch {
     /// Load a batch directory. Malformed or unclassifiable record files are
     /// hard errors — an admission gate must never skip a file silently.
     pub fn load(dir: &Path) -> Result<Self, String> {
-        let mut files = Vec::new();
-        walk(dir, dir, &mut files).map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
-        files.sort();
-
         let manifest_path = dir.join("manifest.json");
         let manifest = match fs::read_to_string(&manifest_path) {
             Ok(text) => Some(
@@ -89,7 +85,14 @@ impl Batch {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
         };
-        check_manifest_sections(manifest.as_ref(), &manifest_path)?;
+        Self::load_with_manifest(dir, manifest)
+    }
+
+    pub(super) fn load_with_manifest(dir: &Path, manifest: Option<Value>) -> Result<Self, String> {
+        check_manifest_sections(manifest.as_ref(), &dir.join("manifest.json"))?;
+        let mut files = Vec::new();
+        walk(dir, dir, &mut files).map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
+        files.sort();
 
         let mut records = Vec::new();
         for file in files {
@@ -133,6 +136,10 @@ impl Batch {
         let manifest = self.manifest.as_ref()?;
         (manifest["channel"] == "hyperagent").then_some(())?;
         manifest["model"].as_str()
+    }
+
+    pub(super) fn manifest(&self) -> Option<&Value> {
+        self.manifest.as_ref()
     }
 
     pub(super) fn hyperagent_run_id(&self) -> Option<&str> {
