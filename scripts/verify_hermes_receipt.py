@@ -13,13 +13,33 @@ class VerificationError(Exception):
     """A verification failure whose message contains no archive data."""
 
 
-def verify_receipt(
-    prometheus: Path, batch_manifest: Path, session_root: Path, recorded_report: Path
-) -> dict:
-    # The operator supplies the trusted local checkout that produced the report.
-    # Reuse the converter's in-memory stage so even a passing replay never
-    # writes trace content. Keep the version check next to the internal imports.
-    sys.path.insert(0, str(prometheus.resolve(strict=True) / "scripts"))
+def _strict_trajectory_policy_allows(jsonl: bytes) -> bool:
+    from validate_jsonl import (
+        SCHEMA_V0_PATH,
+        SCHEMA_V1_PATH,
+        _LineValidationContext,
+        _line_errors,
+        _schema_validator,
+    )
+
+    context = _LineValidationContext(
+        filename="hermes-replay.jsonl",
+        validators=(_schema_validator(SCHEMA_V0_PATH), _schema_validator(SCHEMA_V1_PATH)),
+        strict_policy=True,
+        seen_ids={},
+    )
+    # Split on the converter's LF delimiter only. Preserve Unicode separators
+    # inside JSON strings and keep validator errors out of the receipt and logs.
+    return all(
+        not _line_errors(line, lineno, context)
+        for lineno, line in enumerate(jsonl.decode("utf-8").split("\n"), 1)
+        if line
+    )
+
+
+def _replay_receipt(
+    batch_manifest: Path, session_root: Path, recorded_report: Path
+) -> dict[str, str | int]:
     from lib.hermes_normalize import LocalFileBoundary, canonical_dumps, sha256_bytes
     from lib.medsynth_hermes_common import (
         CONVERTER_VERSION,
@@ -28,6 +48,7 @@ def verify_receipt(
         _ConversionInput,
     )
     from lib.medsynth_hermes_convert import (
+        _artifact_jsonl_bytes,
         _convert_documents,
         _parse_batch_manifest,
         _session_file_names,
@@ -62,14 +83,28 @@ def verify_receipt(
 
     accepted = replayed["accepted_count"]
     refused = replayed["refused_count"]
-    if accepted != len(artifacts) or accepted + refused != len(decisions) or not decisions:
+    if not decisions:
+        raise VerificationError("Prometheus returned no conversion decisions.")
+    if (accepted, accepted + refused) != (len(artifacts), len(decisions)):
         raise VerificationError("Prometheus returned inconsistent conversion decisions.")
-    return {
-        "status": "verified_converter_acceptance" if accepted and not refused else "held",
+
+    receipt = {
+        "status": "held",
         "batch_manifest_sha256": manifest_digest,
         "converter_report_sha256": sha256_bytes(original_report),
         "converter_accepted_count": accepted,
         "converter_refused_count": refused,
+    }
+    if refused:
+        return receipt
+
+    jsonl = _artifact_jsonl_bytes(artifacts)
+    if not jsonl or not _strict_trajectory_policy_allows(jsonl):
+        return {**receipt, "hold_reason": "strict_trajectory_policy"}
+    return {
+        **receipt,
+        "status": "verified_converter_acceptance",
+        "trajectory_jsonl_sha256": sha256_bytes(jsonl),
     }
 
 
@@ -82,9 +117,13 @@ def main() -> int:
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     try:
-        receipt = verify_receipt(
-            args.prometheus, args.batch_manifest, args.session_root, args.recorded_report
-        )
+        # Each CLI process uses one trusted local Prometheus checkout.
+        converter_scripts = str(args.prometheus.resolve(strict=True) / "scripts")
+        sys.path.insert(0, converter_scripts)
+        try:
+            receipt = _replay_receipt(args.batch_manifest, args.session_root, args.recorded_report)
+        finally:
+            sys.path.remove(converter_scripts)
     except VerificationError as error:
         print(error, file=sys.stderr)
         return 2

@@ -214,12 +214,18 @@ digest, and the converter decision. Retain the report without reformatting it
 or regenerating it during verification. The operator is responsible for the
 report's independent custody and for session authorization.
 
-- Exit `0` verifies the report when all sessions were accepted by Prometheus.
+- Exit `0` verifies the report when all sessions were accepted by Prometheus
+  and their canonical JSONL passes Prometheus's strict trajectory validation.
+  Compare `trajectory_jsonl_sha256` with the SHA-256 of the original converter
+  JSONL when reconciling it in the owner's private archive.
 - Exit `3` reports a matching receipt as `held` when Prometheus refused any
   evidence, including missing sessions, orphaned files, or secret findings.
+  A strict validation failure also stays held and reports the fixed code
+  `strict_trajectory_policy`. Held receipts carry no trajectory JSONL digest.
 - Exit `2` indicates a mismatch, missing report, or replay error and emits no receipt.
 
-The receipt prints counts and digests only. Session contents, identifiers, and
-engineering trajectories stay out of the output. The verifier performs no
-network calls and grants no admission, training, or release approval. Direct
-Hyperagent archives without bound sessions use the metadata-only command above.
+The strict validator runs in memory. The receipt prints status, counts and
+digests. Session contents, identifiers, validator diagnostics and engineering
+trajectories stay out of the output. The verifier performs no network calls and
+grants no admission, training, or release approval. Direct Hyperagent archives
+without bound sessions use the metadata-only command above.

@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from verify_hermes_receipt import _replay_receipt
 
 
 def digest(payload):
@@ -27,6 +30,7 @@ class HermesReceiptTest(unittest.TestCase):
         self.sessions.mkdir()
         self.manifest = self.root / "manifest.json"
         self.report = self.root / "converter-report.json"
+        self.trajectories = self.root / "converter-fixture.jsonl"
         self.session = self.sessions / "fictional.session.json"
         self.archive_args = ["--batch-manifest", self.manifest, "--session-root", self.sessions]
 
@@ -66,7 +70,7 @@ class HermesReceiptTest(unittest.TestCase):
             "pin_id": pin["pin_id"],
             "pin_entry": pin_entry,
             "pin_entry_sha256": pin["pin_entry_sha256"],
-            "content_sha256": "a" * 64,
+            "content_sha256": digest(b"fictional educational draft"),
         }
         manifest = {
             "manifest_version": 1,
@@ -78,15 +82,13 @@ class HermesReceiptTest(unittest.TestCase):
 
     def record_report(self):
         # Only invented fixtures go through the public writing CLI in these tests.
-        traces = self.root / "converter-fixture.jsonl"
         converter = self.prometheus / "scripts/convert_medsynth_hermes_sessions.py"
         subprocess.run(
             [sys.executable, "-B", converter, *self.archive_args,
-             "--output", traces, "--report", self.report],
+             "--output", self.trajectories, "--report", self.report],
             check=True,
             capture_output=True,
         )
-        traces.unlink()
         return json.loads(self.report.read_bytes())
 
     def verify(self):
@@ -104,8 +106,14 @@ class HermesReceiptTest(unittest.TestCase):
         return result
 
     def test_matches_real_converter_report_deterministically(self):
-        self.write_fixture()
+        self.write_fixture("fictional-trace\u2028content")
         self.assertEqual(self.record_report()["accepted_count"], 1)
+        subprocess.run(
+            [sys.executable, "-B", self.prometheus / "scripts/validate_jsonl.py",
+             "--strict-policy", self.trajectories],
+            check=True,
+            capture_output=True,
+        )
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
@@ -116,7 +124,29 @@ class HermesReceiptTest(unittest.TestCase):
             "converter_report_sha256": digest(self.report.read_bytes()),
             "converter_accepted_count": 1,
             "converter_refused_count": 0,
+            "trajectory_jsonl_sha256": digest(self.trajectories.read_bytes()),
         })
+
+    def test_strict_trajectory_policy_refusal_withholds_digest(self):
+        self.write_fixture()
+        self.assertEqual(self.record_report()["accepted_count"], 1)
+        duplicated_jsonl = self.trajectories.read_bytes() * 2
+        with mock.patch.object(sys, "path", [str(self.prometheus / "scripts"), *sys.path]):
+            from lib import medsynth_hermes_convert
+
+            # Simulate a serialization regression after successful conversion.
+            # Prometheus's real strict validator must reject the duplicate ID.
+            with mock.patch.object(
+                medsynth_hermes_convert, "_artifact_jsonl_bytes", return_value=duplicated_jsonl
+            ):
+                receipt = _replay_receipt(self.manifest, self.sessions, self.report)
+
+        self.assertEqual(receipt["converter_accepted_count"], 1)
+        self.assertEqual(receipt["converter_refused_count"], 0)
+        self.assertEqual(receipt["status"], "held")
+        self.assertEqual(receipt["hold_reason"], "strict_trajectory_policy")
+        self.assertNotIn("trajectory_jsonl_sha256", receipt)
+        self.assertNotIn("fictional", json.dumps(receipt))
 
     def test_refuses_mutations_to_manifest_rights_session_and_report(self):
         self.write_fixture()
@@ -149,8 +179,10 @@ class HermesReceiptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertNotIn("fictional", result.stdout)
-        self.assertEqual(json.loads(result.stdout)["converter_accepted_count"], 0)
-        self.assertEqual(json.loads(result.stdout)["status"], "held")
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["converter_accepted_count"], 0)
+        self.assertEqual(receipt["status"], "held")
+        self.assertNotIn("trajectory_jsonl_sha256", receipt)
 
         report.update(accepted_count=1, refused_count=0)
         report["records"][0].update(status="accepted", reason_codes=[])
@@ -176,7 +208,9 @@ class HermesReceiptTest(unittest.TestCase):
         self.assertEqual((report["accepted_count"], report["refused_count"]), (1, 1))
         result = self.verify()
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["status"], "held")
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["status"], "held")
+        self.assertNotIn("trajectory_jsonl_sha256", receipt)
 
     def test_missing_recorded_report_emits_no_receipt(self):
         self.write_fixture()

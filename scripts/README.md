@@ -13,7 +13,8 @@ Planned:
   re-derivation, anchor resolution and claim-support checks, admission.
 
 [`verify_hermes_receipt.py`](verify_hermes_receipt.py) replays the local
-Prometheus converter and verifies an independently retained report. See the
+Prometheus converter, verifies an independently retained report and applies
+strict trajectory validation in memory before reporting a JSONL digest. See the
 [owner-operated handoff](../crates/medsynth-validate/README.md#owner-operated-handoff).
 Run its integration tests with the converter's Python dependencies available
 and `MEDSYNTH_TEST_PROMETHEUS` set to the trusted local checkout.
