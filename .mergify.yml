@@ -30,6 +30,7 @@ queue_rules:
       - check-success=@kilo-code-bot/Kilo Code Review
       # The maintainer attests to completed reviews that lack a reliable check.
       - check-success=medsynth/reviewed-head
+    # Keep both stages identical so Mergify checks a current head in place.
     merge_conditions: *required_conditions
 
 commands_restrictions:
