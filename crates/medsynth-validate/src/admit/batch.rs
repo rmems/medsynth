@@ -371,16 +371,24 @@ fn walk(
         }
         if file_type.is_dir() {
             walk(root, &path, visit)?;
-        } else {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let is_record = matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("json") | Some("jsonl")
-            ) && !is_sidecar(rel);
-            if is_record {
-                visit(rel)?;
-            }
+            continue;
         }
+
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let is_record = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("json") | Some("jsonl")
+        ) && !is_sidecar(rel);
+        if !is_record {
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("record is not a regular file: {}", rel.display()),
+            ));
+        }
+        visit(rel)?;
     }
     Ok(())
 }
@@ -514,4 +522,36 @@ fn match_return_rows(records: &[DraftRecord], model: &str, artifact: &[u8]) -> R
         return Err("Hyperagent shard is missing from the original return".to_owned());
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::{self, Command};
+
+    use super::*;
+
+    #[test]
+    fn lineage_refuses_a_fifo_named_like_an_import_shard() {
+        let dir = std::env::temp_dir().join(format!("medsynth-lineage-fifo-{}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let names =
+            ["mcq.jsonl", "case_vignette.jsonl", "tutoring_example.jsonl"].map(str::to_owned);
+        let fifo = Command::new("mkfifo")
+            .arg(dir.join(&names[0]))
+            .output()
+            .unwrap();
+        assert!(fifo.status.success(), "{fifo:?}");
+        for name in &names[1..] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+
+        // Check discovery alone so even a regression can never open the FIFO.
+        let result = check_lineage_shard_set(&dir, &names);
+        fs::remove_dir_all(dir).unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("record is not a regular file: mcq.jsonl"),
+            "{error}"
+        );
+    }
 }
