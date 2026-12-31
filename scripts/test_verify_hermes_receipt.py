@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,13 @@ class HermesReceiptTest(unittest.TestCase):
             capture_output=True,
         )
         return json.loads(self.report.read_bytes())
+
+    def copy_prometheus_checkout(self):
+        checkout = self.root / "private-prometheus-checkout"
+        shutil.copytree(self.prometheus / "scripts", checkout / "scripts",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(self.prometheus / "schemas", checkout / "schemas")
+        return checkout
 
     def verify(self, *, prometheus=None, extra_args=(), env=None):
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
@@ -267,15 +275,37 @@ class HermesReceiptTest(unittest.TestCase):
     def test_missing_strict_schema_redacts_upstream_diagnostics(self):
         self.write_fixture()
         self.assertEqual(self.record_report()["accepted_count"], 1)
-        incomplete = self.root / "private-incomplete-checkout"
-        shutil.copytree(self.prometheus / "scripts", incomplete / "scripts",
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(self.prometheus / "schemas", incomplete / "schemas")
+        incomplete = self.copy_prometheus_checkout()
         (incomplete / "schemas" / "pr_trajectory.schema.json").unlink()
         result = self.verify(prometheus=incomplete)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
         self.assertEqual(result.stderr.strip(), "Unable to replay the Prometheus converter report.")
+
+    def test_replay_uses_source_instead_of_stale_bytecode(self):
+        self.write_fixture()
+        self.assertEqual(self.record_report()["accepted_count"], 1)
+        checkout = self.copy_prometheus_checkout()
+        for filename in (
+            "lib/__init__.py", "lib/medsynth_hermes_convert.py", "lib/hermes_safety.py",
+            "validate_jsonl.py",
+        ):
+            source = checkout / "scripts" / filename
+            original = source.read_bytes()
+            stale = b"raise RuntimeError('fictional stale cache')\n"
+            source.write_bytes(stale.ljust(len(original)))
+            stamp = source.stat()
+            py_compile.compile(str(source), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            source.write_bytes(original)
+            # The different source bytes have the size and mtime recorded in the cache.
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        result = self.verify(prometheus=checkout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(json.loads(result.stdout)["trajectory_jsonl_sha256"],
+                         digest(self.trajectories.read_bytes()))
 
     def test_invalid_arguments_do_not_echo_private_path(self):
         result = self.verify(extra_args=(str(self.root / "private-archive.json"),))

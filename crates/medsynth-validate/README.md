@@ -209,10 +209,10 @@ command above.
    the provider evidence required by the [teacher pin](../../docs/teachers.md).
    Freeze the resulting MedSynth manifest and rights envelopes. Check that
    every envelope binds the exact session basename and SHA-256 to its draft.
-3. From the trusted Prometheus checkout at the recorded revision, run the
+3. From a clean, trusted Prometheus checkout at the recorded revision, run the
    [existing converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md)
-   on the frozen manifest and fulfillment directory. Use separate private
-   output paths outside Git and the input directory.
+   with an empty Python bytecode cache on the frozen manifest and fulfillment
+   directory. Use separate private output paths outside Git and the input directory.
 
    ```sh
    python -B scripts/convert_medsynth_hermes_sessions.py \
@@ -234,7 +234,9 @@ command above.
 
 From the MedSynth root, use a Python environment with the Prometheus converter
 dependencies already installed. Supply the same trusted local Prometheus
-checkout and the authorized archived inputs.
+checkout at the recorded revision and the authorized archived inputs. The
+verifier loads the converter, its local helpers, and the strict validator
+directly from that checkout's Python source.
 
 ```sh
 python -B scripts/verify_hermes_receipt.py \
@@ -252,8 +254,8 @@ or regenerating it during verification. The operator verifies authorization
 and independent custody from the capture record.
 
 - Exit `0` verifies the report when all sessions were accepted by Prometheus,
-  every accepted record is present in the replayed JSONL, and the JSONL passes
-  strict trajectory validation. Compare `converter_report_sha256` and
+  the replayed JSONL row count matches the accepted artifact count, and each
+  row passes strict trajectory validation. Compare `converter_report_sha256` and
   `trajectory_jsonl_sha256` with the independently retained digests before
   recording acceptance evidence for RM-2630. Fixture results establish offline
   behavior only.

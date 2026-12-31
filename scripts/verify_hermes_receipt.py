@@ -8,8 +8,11 @@ import json
 import os
 import sys
 from contextlib import redirect_stderr, redirect_stdout
-from importlib.util import find_spec
+from importlib.abc import MetaPathFinder
+from importlib.machinery import ModuleSpec, SourceFileLoader
+from importlib.util import spec_from_file_location
 from pathlib import Path
+from types import CodeType
 
 
 class VerificationError(Exception):
@@ -21,19 +24,34 @@ class ReceiptArgumentParser(argparse.ArgumentParser):
         self.exit(2, "Invalid verifier arguments. Run with --help for usage.\n")
 
 
-def _check_prometheus_imports(scripts: Path) -> None:
-    for module, filename in (
-        ("lib", "lib/__init__.py"),
-        ("validate_jsonl", "validate_jsonl.py"),
-        ("lib.hermes_normalize", "lib/hermes_normalize.py"),
-        ("lib.medsynth_hermes_common", "lib/medsynth_hermes_common.py"),
-        ("lib.medsynth_hermes_convert", "lib/medsynth_hermes_convert.py"),
-    ):
-        origin = getattr(find_spec(module), "origin", None)
-        if origin is None or Path(origin).resolve() != scripts / filename:
+def _is_prometheus_module(name: str) -> bool:
+    return name == "validate_jsonl" or name.partition(".")[0] == "lib"
+
+
+class _PrometheusSourceLoader(SourceFileLoader):
+    def get_code(self, fullname: str) -> CodeType:
+        # Compile the source directly. Python's -B flag only disables cache writes.
+        filename = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(filename), filename)
+
+
+class _PrometheusSourceFinder(MetaPathFinder):
+    def __init__(self, scripts: Path) -> None:
+        self.scripts = scripts
+
+    def find_spec(self, fullname: str, path=None, target=None) -> ModuleSpec | None:
+        if not _is_prometheus_module(fullname):
+            return None
+        if fullname == "lib":
+            source = self.scripts / "lib" / "__init__.py"
+        else:
+            source = self.scripts.joinpath(*fullname.split(".")).with_suffix(".py")
+        if not source.is_file() or source.resolve() != source:
             raise VerificationError(
                 "Required modules are missing from the selected Prometheus checkout."
             )
+        loader = _PrometheusSourceLoader(fullname, str(source))
+        return spec_from_file_location(fullname, source, loader=loader)
 
 
 def _strict_trajectory_policy_allows(jsonl: bytes, expected_count: int) -> bool:
@@ -154,7 +172,11 @@ def main() -> int:
     try:
         # Each CLI process uses one trusted local Prometheus checkout.
         converter_scripts = args.prometheus.resolve(strict=True) / "scripts"
+        if any(_is_prometheus_module(name) for name in sys.modules):
+            raise VerificationError("Prometheus modules are already loaded. Use a fresh process.")
+        finder = _PrometheusSourceFinder(converter_scripts)
         sys.path.insert(0, str(converter_scripts))
+        sys.meta_path.insert(0, finder)
         try:
             # Upstream helpers can print diagnostics before raising or exiting.
             with (
@@ -162,9 +184,9 @@ def main() -> int:
                 redirect_stdout(sink),
                 redirect_stderr(sink),
             ):
-                _check_prometheus_imports(converter_scripts)
                 receipt = _replay_receipt(args.batch_manifest, args.session_root, args.recorded_report)
         finally:
+            sys.meta_path.remove(finder)
             sys.path.remove(str(converter_scripts))
     except VerificationError as error:
         print(error, file=sys.stderr)
