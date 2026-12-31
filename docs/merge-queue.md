@@ -1,34 +1,47 @@
 # Merge queue
 
-Keep queue requests on hold until the configuration lands on `main` and
-Mergify reports the expected conditions. Confirm that GitHub branch rules
-route updates to `main` through Mergify before relying on the queue for
-enforcement. The owner must authorize any ruleset changes. See Mergify's
-[exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
-Provision the `mergify-ready` label at activation and keep Test Engine in
-collection-only mode.
+The proposed queue is locked. Both stages require `base=main` and
+`base!=main`, so neither can pass. The queue and requeue commands share that
+hold and still require `rmems`. Command restrictions verify who requested the
+queue. Review evidence must independently establish what was reviewed.
 
-1. Record the PR head and current `main` SHAs. Bring the head up to date and
-   confirm any stack predecessors have landed.
-2. Verify the automated checks on that head from the publishers named in
-   [the queue configuration](../.mergify.yml). The GitHub Actions `qlty` job
-   must pass. A separate Qlty usage-only quota notice may be informational.
-3. Record completed review evidence for required reviewers without a reliable
-   success check, including Codex security review and CodeRabbit when it
-   skips automatic review. Include any other requested reviews. Pending,
-   skipped, or quota-blocked reviews require completion before qualification.
-   Confirm that review requests, changes requested, and unresolved threads
-   are cleared.
-4. As `rmems`, post the `medsynth/reviewed-head` success status on the
-   reviewed commit with a link to the evidence. Verify that the current
-   status on that SHA was posted by `rmems` before applying `mergify-ready`
-   and requesting the queue with `@mergifyio queue`. Mergify matches the
-   status context by name and separately restricts who can request the queue.
+## Before activation
 
-A push or base change invalidates qualification. Cancel any pending queue
-request and remove the label before qualifying the PR again. The queue
-checks a current PR head in place. If Mergify creates a temporary batch
-commit, hold the queue and investigate before proceeding.
+1. Verify a trusted GitHub App can attest that the authorized maintainer
+   completed review for this repository, PR number, head SHA, and current
+   target base SHA. Require the app-qualified check. A user-posted status or
+   a check with a matching name from another publisher cannot qualify.
+2. Verify the attestation in both stages. At entry Mergify reads checks on
+   the PR head. At merge it reads checks on the commit tested by the queue.
+   Require the tested commit to be the attested PR head. A temporary batch
+   commit, missing evidence, or any mismatch in PR, head, or base keeps
+   the queue on hold. Passing in-place checks in a test is insufficient to
+   establish what happens when the queue tests a different commit.
+3. Before relying on the queue for enforcement, verify an active GitHub
+   ruleset targets `main` with **Restrict updates** and Mergify as the only
+   exempt actor. The owner must authorize any ruleset changes. See
+   [Mergify exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
+4. Replace the hold in a reviewed configuration change only after both
+   stages enforce those checks. Verify the active configuration on
+   `main`, provision the `mergify-ready` label, and keep Test Engine in
+   collection-only mode.
+
+## Qualifying a pull request after activation
+
+1. Bring the PR head up to date with `main` and confirm stack predecessors
+   have landed. Verify the automated checks on that head from the publishers
+   in [the queue configuration](../.mergify.yml). The GitHub Actions `qlty`
+   job must pass. A separate Qlty usage-only quota notice may be informational.
+2. Record completed review evidence for reviewers without a reliable success
+   check, including Codex security review, CodeRabbit if it skips automatic
+   review, and any other requested reviews. Pending, skipped, or quota-blocked
+   reviews need completion. Clear review requests, changes requested, and
+   unresolved threads.
+3. Verify the trusted review evidence is current for the PR, head, and base.
+   As `rmems`, apply `mergify-ready` and submit the manual queue request.
+
+A push, retarget, or new base SHA invalidates qualification. Cancel a pending
+request and remove the label before qualifying the PR again.
 
 ## CodeFactor
 

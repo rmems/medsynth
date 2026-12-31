@@ -28,9 +28,10 @@ queue_rules:
       - check-success=@codescene-access/CodeScene Code Health Review (main)
       - check-success=@blocksorg/Blocks PR Review
       - check-success=@kilo-code-bot/Kilo Code Review
-      # The maintainer attests to completed reviews that lack a reliable check.
-      - check-success=medsynth/reviewed-head
-    # Keep both stages identical so Mergify checks a current head in place.
+      # Activation hold: this conflicts with base=main above. Replace it only
+      # when trusted review evidence can be verified at both queue stages.
+      - base!=main
+    # Apply the activation hold at merge as well as at queue entry.
     merge_conditions: *required_conditions
 
 commands_restrictions:
