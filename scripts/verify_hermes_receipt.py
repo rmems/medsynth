@@ -29,12 +29,8 @@ def _check_prometheus_imports(scripts: Path) -> None:
         ("lib.medsynth_hermes_common", "lib/medsynth_hermes_common.py"),
         ("lib.medsynth_hermes_convert", "lib/medsynth_hermes_convert.py"),
     ):
-        spec = find_spec(module)
-        if (
-            spec is None
-            or spec.origin is None
-            or Path(spec.origin).resolve() != scripts / filename
-        ):
+        origin = getattr(find_spec(module), "origin", None)
+        if origin is None or Path(origin).resolve() != scripts / filename:
             raise VerificationError(
                 "Required modules are missing from the selected Prometheus checkout."
             )
