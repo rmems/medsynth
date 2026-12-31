@@ -6,7 +6,7 @@
 //! shards or `<format>/*.json` files) with no manifest at all.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::{fs, io};
 
 use medsynth_schema::hyperagent::{
     MAX_EXCHANGE_BYTES, Receipt, ReturnedManifest, ReturnedRow, read_exchange_file,
@@ -87,24 +87,32 @@ impl Batch {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
         };
+        check_manifest_sections(manifest.as_ref(), &manifest_path)?;
         let mut files = Vec::new();
-        walk(dir, dir, &mut files).map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
+        walk(dir, dir, &mut |rel| {
+            files.push(rel.to_path_buf());
+            Ok(())
+        })
+        .map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
         files.sort();
 
         let mut records = Vec::new();
         for file in files {
-            let rel = file.strip_prefix(dir).unwrap_or(&file).to_path_buf();
-            records.extend(load_record_file(&file, &rel)?);
+            records.extend(load_record_file(&dir.join(&file), &file)?);
         }
         Self::from_records(dir, manifest, records)
     }
 
     /// Lineage takes the three bounded shards written by the smoke importer.
     pub(super) fn load_hyperagent_lineage(dir: &Path, manifest: Value) -> Result<Self, String> {
+        check_manifest_sections(Some(&manifest), &dir.join("manifest.json"))?;
+        let formats = Format::all();
+        let names = formats.map(|format| format!("{}.jsonl", format.slug()));
+        check_lineage_shard_set(dir, &names)?;
+
         let mut records = Vec::new();
         let mut shard_bytes = 0;
-        for format in Format::all() {
-            let name = format!("{}.jsonl", format.slug());
+        for (format, name) in formats.into_iter().zip(names) {
             let bytes = read_exchange_file(&dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
             shard_bytes += bytes.len() as u64;
             if shard_bytes > MAX_EXCHANGE_BYTES {
@@ -124,7 +132,6 @@ impl Batch {
         manifest: Option<Value>,
         records: Vec<DraftRecord>,
     ) -> Result<Self, String> {
-        check_manifest_sections(manifest.as_ref(), &dir.join("manifest.json"))?;
         let hyperagent_pack = check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
 
         let batch_id = manifest
@@ -331,7 +338,30 @@ pub(super) fn is_sidecar(rel: &Path) -> bool {
             .any(|s| name.ends_with(s))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn check_lineage_shard_set(dir: &Path, names: &[String]) -> Result<(), String> {
+    let mut found = 0;
+    walk(dir, dir, &mut |rel| {
+        if !names.iter().any(|name| rel == Path::new(name)) {
+            return Err(io::Error::other(format!(
+                "unexpected Hyperagent record file: {}",
+                rel.display()
+            )));
+        }
+        found += 1;
+        Ok(())
+    })
+    .map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
+    if found != names.len() {
+        return Err("Hyperagent batch is missing an import shard".to_owned());
+    }
+    Ok(())
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    visit: &mut impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -340,7 +370,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
             continue;
         }
         if file_type.is_dir() {
-            walk(root, &path, out)?;
+            walk(root, &path, visit)?;
         } else {
             let rel = path.strip_prefix(root).unwrap_or(&path);
             let is_record = matches!(
@@ -348,7 +378,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
                 Some("json") | Some("jsonl")
             ) && !is_sidecar(rel);
             if is_record {
-                out.push(path);
+                visit(rel)?;
             }
         }
     }

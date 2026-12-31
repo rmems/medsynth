@@ -3,9 +3,11 @@ mod common;
 use std::fs;
 use std::path::Path;
 
+use medsynth_generate::batch::PlanPaths;
 use medsynth_generate::hash::sha256_hex;
 use medsynth_generate::hyperagent::{export, import};
 use medsynth_schema::teacher_pin::HYPERAGENT_MODELS;
+use medsynth_validate::admit::lineage::validate_hyperagent_lineage;
 use serde_json::{Value, json};
 
 use common::{TempDir, plan_paths, workspace_root};
@@ -61,9 +63,7 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
         "artifact_sha256": sha256_hex(original_rows.as_bytes()), "count": 6,
     });
     files(dir, &digest, &original_rows, &manifest);
-    let good = dir.join("good");
-    import(&paths, MODEL, dir, &good).unwrap();
-    assert_originals_preserved(dir, &good, &original_rows);
+    assert_import_preserves_lineage(&paths, dir, &original_rows);
 
     let bad = dir.join("bad");
     let reject = |reason: &str| {
@@ -136,7 +136,9 @@ fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
     rows
 }
 
-fn assert_originals_preserved(dir: &Path, good: &Path, original_rows: &str) {
+fn assert_import_preserves_lineage(paths: &PlanPaths, dir: &Path, original_rows: &str) {
+    let good = dir.join("good");
+    import(paths, MODEL, dir, &good).unwrap();
     assert_eq!(
         fs::read(good.join("returned-jsonl.original")).unwrap(),
         original_rows.as_bytes()
@@ -149,6 +151,17 @@ fn assert_originals_preserved(dir: &Path, good: &Path, original_rows: &str) {
     assert_eq!(local["records"].as_array().unwrap().len(), 6);
     assert_eq!(local["rights_envelopes"].as_array().unwrap().len(), 6);
     assert!(!local["anchor_receipts"].as_array().unwrap().is_empty());
+
+    let lineage =
+        validate_hyperagent_lineage(&good, &dir.join("operator-receipt.json"), &paths.teachers)
+            .unwrap();
+    let lineage = serde_json::to_value(lineage).unwrap();
+    assert_eq!(lineage["status"], "held_metadata_only");
+    assert_eq!(lineage["rights_envelope_count"], 6);
+    assert_eq!(
+        lineage["artifact_sha256"],
+        sha256_hex(original_rows.as_bytes())
+    );
 }
 
 #[test]

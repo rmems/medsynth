@@ -154,9 +154,10 @@ sample-item landscape before the 300-record v0.1 audit can be called complete.
 
 Run the lineage check locally with the quarantined output of
 `medsynth-generate hyperagent-import` and the independently recorded receipt
-from the original exchange. The receipt must include the observed drafting
-run ID. Use the trusted teacher registry snapshot for the
-run if the registry has changed.
+from the original exchange. The importer accepts a receipt with no `run_id`.
+Lineage verification requires a non-empty observed drafting `run_id` without
+surrounding whitespace or control characters. Use the trusted teacher
+registry snapshot for the run if the registry has changed.
 
 ```sh
 cargo run --locked -p medsynth-validate --bin medsynth-hyperagent-lineage -- \
@@ -168,8 +169,9 @@ cargo run --locked -p medsynth-validate --bin medsynth-hyperagent-lineage -- \
 The command checks the exact channel, displayed model, capture time, and
 drafting run ID against the operator receipt. It checks the task pack, original
 return and return manifest byte for byte through their recorded digests, and
-reuses the admission loader to bind the replayed rows to their tasks. Each
-draft must have a matching content digest and exactly one rights envelope
+reuses the admission loader to bind the replayed rows to their tasks. The
+three imported shards must be the complete set of draft files. Each draft
+must have a matching content digest and exactly one rights envelope
 bound to the trusted smoke pin. Keep the operator receipt independently of the
 imported copy. The check trusts that root of evidence and cannot attest to
 what happened inside the provider.
