@@ -154,9 +154,10 @@ sample-item landscape before the 300-record v0.1 audit can be called complete.
 
 Run the lineage check locally with the quarantined output of
 `medsynth-generate hyperagent-import` and the independently recorded receipt
-from the original exchange. The receipt must include a non-empty observed
-drafting run ID without surrounding whitespace or control characters. Use
-the trusted teacher registry snapshot for the run if the registry has changed.
+from the original exchange. The importer accepts a receipt with no `run_id`.
+Lineage verification requires a non-empty observed drafting `run_id` without
+surrounding whitespace or control characters. Use the trusted teacher
+registry snapshot for the run if the registry has changed.
 
 ```sh
 cargo run --locked -p medsynth-validate --bin medsynth-hyperagent-lineage -- \
