@@ -6,6 +6,7 @@ use std::path::Path;
 use medsynth_generate::hash::sha256_hex;
 use medsynth_generate::hyperagent::{export, import};
 use medsynth_schema::teacher_pin::HYPERAGENT_MODELS;
+use medsynth_validate::admit::lineage::validate_hyperagent_lineage;
 use serde_json::{Value, json};
 
 use common::{TempDir, plan_paths, workspace_root};
@@ -64,6 +65,13 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
     let good = dir.join("good");
     import(&paths, MODEL, dir, &good).unwrap();
     assert_originals_preserved(dir, &good, &original_rows);
+    let lineage =
+        validate_hyperagent_lineage(&good, &dir.join("operator-receipt.json"), &paths.teachers)
+            .unwrap();
+    let lineage = serde_json::to_value(lineage).unwrap();
+    assert_eq!(lineage["status"], "held_metadata_only");
+    assert_eq!(lineage["rights_envelope_count"], 6);
+    assert_eq!(lineage["artifact_sha256"], manifest["artifact_sha256"]);
 
     let bad = dir.join("bad");
     let reject = |reason: &str| {
