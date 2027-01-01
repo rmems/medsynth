@@ -39,7 +39,11 @@ impl TeacherPinRegistry {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read teacher pin registry {}: {e}", path.display()))?;
-        let entries = parse_teacher_pin_entries(&text);
+        Self::parse(path, &text)
+    }
+
+    pub(super) fn parse(path: &Path, text: &str) -> Result<Self, String> {
+        let entries = parse_teacher_pin_entries(text);
         if entries.is_empty() {
             return Err(format!(
                 "{}: no `### Pin:` blocks in teacher pin registry",
@@ -59,7 +63,7 @@ impl TeacherPinRegistry {
             );
         }
         Ok(Self {
-            file_sha256: sha256_str(&normalize_newlines(&text)),
+            file_sha256: sha256_str(&normalize_newlines(text)),
             pins,
         })
     }

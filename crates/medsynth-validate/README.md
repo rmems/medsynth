@@ -166,6 +166,11 @@ cargo run --locked -p medsynth-validate --bin medsynth-hyperagent-lineage -- \
   --teachers docs/teachers.md
 ```
 
+Use a stable local snapshot throughout verification. The batch manifest,
+independent receipt, four preserved originals, three shards and teacher
+registry must be regular files, with no symlink at the final path component.
+Each file is limited to 1 MiB. The three shards together must also fit in 1 MiB.
+
 The command checks the exact channel, displayed model, capture time, and
 drafting run ID against the operator receipt. It checks the task pack, original
 return and return manifest byte for byte through their recorded digests, and

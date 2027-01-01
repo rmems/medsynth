@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use medsynth_schema::hyperagent::{Receipt, read_exchange_file};
+use medsynth_schema::hyperagent::Receipt;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::batch::Batch;
+use super::batch::{Batch, read_evidence_file};
 use super::envelope::{check_hyperagent_pin, hyperagent_identity_error};
 use super::hash::sha256_hex;
 use super::teachers::TeacherPinRegistry;
@@ -39,7 +39,7 @@ pub fn validate_hyperagent_lineage(
     operator_receipt: &Path,
     teachers: &Path,
 ) -> Result<HyperagentLineage> {
-    let manifest_bytes = read_exchange_file(&dir.join("manifest.json"))
+    let manifest_bytes = read_evidence_file(&dir.join("manifest.json"))
         .context("cannot read imported batch manifest")?;
     let manifest: Value =
         serde_json::from_slice(&manifest_bytes).context("invalid imported batch manifest")?;
@@ -50,7 +50,7 @@ pub fn validate_hyperagent_lineage(
     check_direct_metadata(&manifest)?;
 
     let receipt_bytes =
-        read_exchange_file(operator_receipt).context("cannot read independent operator receipt")?;
+        read_evidence_file(operator_receipt).context("cannot read independent operator receipt")?;
     let receipt_hash = sha256_hex(&receipt_bytes);
     ensure!(
         manifest["operator_receipt_sha256"] == receipt_hash.as_str(),
@@ -81,7 +81,12 @@ pub fn validate_hyperagent_lineage(
         .hyperagent_pack
         .as_ref()
         .context("missing Hyperagent pack")?;
-    let registry = TeacherPinRegistry::load(teachers).map_err(anyhow::Error::msg)?;
+    let registry_bytes =
+        read_evidence_file(teachers).context("cannot read teacher pin registry")?;
+    let registry_text =
+        std::str::from_utf8(&registry_bytes).context("invalid teacher registry encoding")?;
+    let registry =
+        TeacherPinRegistry::parse(teachers, registry_text).map_err(anyhow::Error::msg)?;
     check_rights(&batch, manifest, &registry, &receipt.model)?;
 
     Ok(HyperagentLineage {

@@ -113,7 +113,7 @@ impl Batch {
         let mut records = Vec::new();
         let mut shard_bytes = 0;
         for (format, name) in formats.into_iter().zip(names) {
-            let bytes = read_exchange_file(&dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+            let bytes = read_evidence_file(&dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
             shard_bytes += bytes.len() as u64;
             if shard_bytes > MAX_EXCHANGE_BYTES {
                 return Err("Hyperagent shards exceed the exchange byte limit".to_owned());
@@ -432,6 +432,18 @@ fn check_hyperagent_originals(
     Ok(Some(pack.pins))
 }
 
+/// A byte limit cannot protect a blocking open of a special file. Check the
+/// directory entry itself before opening any quarantined evidence.
+pub(super) fn read_evidence_file(path: &Path) -> io::Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
+    read_exchange_file(path)
+}
+
 fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
     [
         ("task_pack_sha256", "task-pack.original"),
@@ -442,7 +454,7 @@ fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str,
     .into_iter()
     .map(|(field, filename)| {
         let original =
-            read_exchange_file(&dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
+            read_evidence_file(&dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
         if manifest[field].as_str() != Some(sha256_hex(&original).as_str()) {
             return Err(format!("{filename}: original digest differs from manifest"));
         }

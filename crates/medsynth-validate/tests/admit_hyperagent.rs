@@ -200,6 +200,50 @@ fn assert_lineage_refused(root: &Path, reason: &str) {
 }
 
 #[test]
+fn lineage_requires_a_bounded_regular_teacher_registry() {
+    use medsynth_validate::admit::lineage::validate_hyperagent_lineage;
+
+    let harness = lineage_fixture("hyperagent-lineage-registry");
+    let error = |teachers: &Path| {
+        let err = validate_hyperagent_lineage(
+            &harness.dir.join("batch"),
+            &harness.dir.join("independent-receipt.json"),
+            teachers,
+        )
+        .unwrap_err();
+        format!("{err:#}")
+    };
+    assert!(error(&harness.dir).contains("not a regular file"));
+    let path = harness.dir.join("oversized.md");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES + 1)
+        .unwrap();
+    assert!(error(&path).contains("exchange byte limit"));
+}
+
+#[test]
+fn lineage_requires_regular_evidence_files() {
+    let harness = lineage_fixture("hyperagent-lineage-file-kind");
+    for name in [
+        "batch/manifest.json",
+        "independent-receipt.json",
+        "batch/operator-receipt.original",
+        "batch/returned-jsonl.original",
+        "batch/returned-manifest.original",
+        "batch/task-pack.original",
+    ] {
+        let path = harness.dir.join(name);
+        let saved = harness.dir.join("saved");
+        fs::rename(&path, &saved).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_lineage_refused(&harness.dir, "not a regular file");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(saved, path).unwrap();
+    }
+}
+
+#[test]
 fn lineage_refuses_changed_original_and_unmatched_operator_receipt() {
     let harness = lineage_fixture("hyperagent-lineage-originals");
     let batch = harness.dir.join("batch");
