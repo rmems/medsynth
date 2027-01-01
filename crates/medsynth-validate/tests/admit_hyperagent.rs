@@ -283,12 +283,19 @@ fn lineage_bounds_imported_shards_before_replay() {
 }
 
 #[test]
-fn lineage_refuses_an_unexpected_record_beside_imported_shards() {
+fn lineage_refuses_unexpected_batch_entries() {
     let harness = lineage_fixture("hyperagent-lineage-stale-record");
-    let dir = harness.dir.join("batch/mcq");
+    let batch = harness.dir.join("batch");
+    for name in ["config.json", "returned-jsonl.backup"] {
+        let path = batch.join(name);
+        fs::write(&path, "{}").unwrap();
+        assert_lineage_refused(&harness.dir, "unexpected Hyperagent batch entry");
+        fs::remove_file(path).unwrap();
+    }
+    let dir = batch.join("mcq");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("extra.json"), "{}").unwrap();
-    assert_lineage_refused(&harness.dir, "unexpected Hyperagent record file");
+    assert_lineage_refused(&harness.dir, "unexpected Hyperagent batch entry");
 }
 
 #[test]
@@ -331,26 +338,49 @@ fn lineage_refuses_a_short_artifact_digest_in_the_operator_receipt() {
 #[test]
 fn lineage_refuses_an_embedded_carriage_return_even_with_matching_originals() {
     let harness = lineage_fixture("hyperagent-lineage-carriage-return");
-    let batch = harness.dir.join("batch");
+    replace_lineage_record(&harness.dir, |record| record.replacen('{', "{\r", 1));
+    assert_lineage_refused(&harness.dir, "embedded carriage return");
+}
+
+#[test]
+fn lineage_refuses_session_claims_in_the_replayed_draft() {
+    for (pointer, field) in [("", "serving_vendor"), ("/provenance", "raw_trace_id")] {
+        let harness = lineage_fixture("hyperagent-lineage-draft-claim");
+        replace_lineage_record(&harness.dir, |record| {
+            let mut draft: Value = serde_json::from_str(record).unwrap();
+            draft.pointer_mut(pointer).unwrap()[field] = json!("unbound-claim");
+            draft.to_string()
+        });
+        assert_lineage_refused(
+            &harness.dir,
+            "cannot verify serving-provider or session claims",
+        );
+    }
+}
+
+fn replace_lineage_record(root: &Path, edit: impl FnOnce(&str) -> String) {
+    let batch = root.join("batch");
     let file = batch.join("manifest.json");
     let shard = batch.join("mcq.jsonl");
     let drafts = fs::read_to_string(&shard).unwrap();
     let record = drafts.lines().next().unwrap();
-    let edited = record.replacen('{', "{\r", 1);
+    let edited = edit(record);
     let artifact = fs::read_to_string(batch.join("returned-jsonl.original")).unwrap();
     let artifact = artifact.replacen(record, &edited, 1);
 
     let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let digest = sha256_hex(artifact.as_bytes());
     manifest["batch_id"] = json!(format!("hyperagent-{}", &digest[..20]));
+    let record_digest = sha256_hex(edited.as_bytes());
+    manifest["records"][0]["sha256"] = json!(record_digest);
+    manifest["rights_envelopes"][0]["content_sha256"] = json!(record_digest);
     write_originals(&batch, manifest, artifact.as_bytes());
     fs::copy(
         batch.join("operator-receipt.original"),
-        harness.dir.join("independent-receipt.json"),
+        root.join("independent-receipt.json"),
     )
     .unwrap();
     fs::write(shard, drafts.replacen(record, &edited, 1)).unwrap();
-    assert_lineage_refused(&harness.dir, "embedded carriage return");
 }
 
 #[test]

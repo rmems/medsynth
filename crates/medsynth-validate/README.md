@@ -175,7 +175,8 @@ The command checks the exact channel, displayed model, capture time, and
 drafting run ID against the operator receipt. It checks the task pack, original
 return and return manifest byte for byte through their recorded digests, and
 reuses the admission loader to bind the replayed rows to their tasks. The
-three imported shards must be the complete set of draft files. Each draft
+import directory must contain only the manifest, four preserved originals,
+and three imported shards. Each draft
 must have a matching content digest and exactly one rights envelope
 bound to the trusted smoke pin. Keep the operator receipt independently of the
 imported copy. The check trusts that root of evidence and cannot attest to

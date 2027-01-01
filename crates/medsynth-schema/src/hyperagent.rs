@@ -13,8 +13,13 @@ pub const MAX_EXCHANGE_BYTES: u64 = 1024 * 1024;
 
 /// Limit bytes before allocation, including for streams and growing files.
 pub fn read_exchange_file(path: &Path) -> io::Result<Vec<u8>> {
+    read_exchange_bytes(File::open(path)?, path)
+}
+
+/// Apply the exchange byte limit to a reader that the caller already opened.
+pub fn read_exchange_bytes(reader: impl Read, path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)?
+    reader
         .take(MAX_EXCHANGE_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_EXCHANGE_BYTES {

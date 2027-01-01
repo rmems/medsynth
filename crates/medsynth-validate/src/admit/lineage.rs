@@ -130,11 +130,11 @@ fn check_rights(
         let envelope = batch
             .rights_envelope(&id)
             .context("missing Hyperagent rights envelope")?;
-        check_direct_metadata(entry)?;
-        check_direct_metadata(envelope)?;
-        if let Some(reason) =
-            hyperagent_identity_error(model, entry, envelope, &record.value["provenance"])
-        {
+        let provenance = &record.value["provenance"];
+        for metadata in [entry, envelope, &record.value, provenance] {
+            check_direct_metadata(metadata)?;
+        }
+        if let Some(reason) = hyperagent_identity_error(model, entry, envelope, provenance) {
             anyhow::bail!("{reason}");
         }
         ensure!(
