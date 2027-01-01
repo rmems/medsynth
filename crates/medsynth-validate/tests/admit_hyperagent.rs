@@ -3,7 +3,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::{fs, path::Path, process::Command};
 
 use common::{
     Harness, Overrides, gold_shard, outcome, sha256_hex, sources_path, teacher_pin_entry,
@@ -109,6 +109,359 @@ fn verified_smoke_is_held_and_missing_rights_reject_at_intake() {
 
 fn smoke_fixture(name: &str) -> Harness {
     smoke_fixture_with_counts(name, [2; 3])
+}
+
+fn lineage_fixture(name: &str) -> Harness {
+    let harness = smoke_fixture(name);
+    let batch = harness.dir.join("batch");
+    let manifest_path = batch.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let mut restored = manifest["rights_envelopes"][0].clone();
+    let missing = &manifest["records"][1];
+    restored["record_id"] = missing["id"].clone();
+    restored["content_sha256"] = missing["sha256"].clone();
+    manifest["rights_envelopes"]
+        .as_array_mut()
+        .unwrap()
+        .push(restored);
+    let digest = manifest["artifact_sha256"].as_str().unwrap();
+    manifest["batch_id"] = json!(format!("hyperagent-{}", &digest[..20]));
+    manifest["manifest_version"] = json!(1);
+    for format in ["mcq", "case_vignette", "tutoring_example"] {
+        let mut shard = String::new();
+        for record in manifest["records"].as_array().unwrap() {
+            if record["format"] == format {
+                let id = record["id"].as_str().unwrap();
+                let file = batch.join(format).join(format!("{id}.json"));
+                shard.push_str(&fs::read_to_string(&file).unwrap());
+                shard.push('\n');
+                fs::remove_file(file).unwrap();
+            }
+        }
+        fs::remove_dir(batch.join(format)).unwrap();
+        fs::write(batch.join(format!("{format}.jsonl")), shard).unwrap();
+    }
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    fs::copy(
+        batch.join("operator-receipt.original"),
+        harness.dir.join("independent-receipt.json"),
+    )
+    .unwrap();
+    harness
+}
+
+fn lineage_cli(root: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_medsynth-hyperagent-lineage"))
+        .arg("--batch")
+        .arg(root.join("batch"))
+        .arg("--operator-receipt")
+        .arg(root.join("independent-receipt.json"))
+        .arg("--teachers")
+        .arg(common::workspace_root().join("docs/teachers.md"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn lineage_cli_is_deterministic_and_outputs_metadata_only() {
+    let harness = lineage_fixture("hyperagent-lineage");
+    let first = lineage_cli(&harness.dir);
+    assert!(first.status.success(), "{:?}", first);
+    let second = lineage_cli(&harness.dir);
+    assert!(second.status.success());
+    assert_eq!(first.stdout, second.stdout);
+    let bytes = fs::read(harness.dir.join("batch/manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "version": 1, "status": "held_metadata_only",
+            "reason": "no_bound_engineering_session", "channel": "hyperagent", "model": MODEL,
+            "batch_id": manifest["batch_id"], "run_id": manifest["run_id"],
+            "captured_at": manifest["captured_at"],
+            "operator_receipt_sha256": manifest["operator_receipt_sha256"],
+            "batch_manifest_sha256": sha256_hex(&bytes),
+            "task_pack_sha256": manifest["task_pack_sha256"],
+            "artifact_sha256": manifest["artifact_sha256"],
+            "returned_manifest_sha256": manifest["returned_manifest_sha256"],
+            "rights_pin_entry_sha256": manifest["rights_envelopes"][0]["pin_entry_sha256"],
+            "rights_envelope_count": 6,
+        })
+    );
+}
+
+fn assert_lineage_refused(root: &Path, reason: &str) {
+    let output = lineage_cli(root);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains(reason), "{diagnostic}");
+}
+
+#[test]
+fn lineage_requires_a_bounded_regular_teacher_registry() {
+    use medsynth_validate::admit::lineage::validate_hyperagent_lineage;
+
+    let harness = lineage_fixture("hyperagent-lineage-registry");
+    let error = |teachers: &Path| {
+        let err = validate_hyperagent_lineage(
+            &harness.dir.join("batch"),
+            &harness.dir.join("independent-receipt.json"),
+            teachers,
+        )
+        .unwrap_err();
+        format!("{err:#}")
+    };
+    assert!(error(&harness.dir).contains("not a regular file"));
+    let path = harness.dir.join("oversized.md");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES + 1)
+        .unwrap();
+    assert!(error(&path).contains("exchange byte limit"));
+}
+
+#[test]
+fn lineage_requires_regular_evidence_files() {
+    let harness = lineage_fixture("hyperagent-lineage-file-kind");
+    for name in [
+        "batch/manifest.json",
+        "independent-receipt.json",
+        "batch/operator-receipt.original",
+        "batch/returned-jsonl.original",
+        "batch/returned-manifest.original",
+        "batch/task-pack.original",
+    ] {
+        let path = harness.dir.join(name);
+        let saved = harness.dir.join("saved");
+        fs::rename(&path, &saved).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_lineage_refused(&harness.dir, "not a regular file");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(saved, path).unwrap();
+    }
+}
+
+#[test]
+fn lineage_refuses_changed_original_and_unmatched_operator_receipt() {
+    let harness = lineage_fixture("hyperagent-lineage-originals");
+    let batch = harness.dir.join("batch");
+    for (name, reason) in [
+        ("task-pack.original", "original digest differs"),
+        ("returned-jsonl.original", "original digest differs"),
+        ("returned-manifest.original", "original digest differs"),
+        ("operator-receipt.original", "original digest differs"),
+        (
+            "../independent-receipt.json",
+            "independent operator receipt digest differs",
+        ),
+    ] {
+        let file = batch.join(name);
+        let original = fs::read(&file).unwrap();
+        let mut changed = original.clone();
+        changed.push(b'\n');
+        fs::write(&file, &changed).unwrap();
+        assert_lineage_refused(&harness.dir, reason);
+        fs::write(&file, original).unwrap();
+    }
+}
+
+#[test]
+fn lineage_bounds_imported_shards_before_replay() {
+    let harness = lineage_fixture("hyperagent-lineage-shard-bounds");
+    let shard = harness.dir.join("batch/mcq.jsonl");
+    let drafts = fs::read_to_string(&shard).unwrap();
+    fs::write(&shard, format!("{drafts}{drafts}")).unwrap();
+    assert_lineage_refused(&harness.dir, "expected two Hyperagent drafts");
+
+    let limit = medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES as usize;
+    let mut oversized = drafts;
+    oversized.extend(std::iter::repeat_n(' ', limit));
+    fs::write(&shard, oversized).unwrap();
+    assert_lineage_refused(&harness.dir, "exchange byte limit");
+}
+
+#[test]
+fn lineage_refuses_unexpected_batch_entries() {
+    let harness = lineage_fixture("hyperagent-lineage-stale-record");
+    let batch = harness.dir.join("batch");
+    for name in ["config.json", "returned-jsonl.backup"] {
+        let path = batch.join(name);
+        fs::write(&path, "{}").unwrap();
+        assert_lineage_refused(&harness.dir, "unexpected Hyperagent batch entry");
+        fs::remove_file(path).unwrap();
+    }
+    let dir = batch.join("mcq");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("extra.json"), "{}").unwrap();
+    assert_lineage_refused(&harness.dir, "unexpected Hyperagent batch entry");
+}
+
+#[test]
+fn malformed_manifest_sections_fail_before_reading_records() {
+    let harness = lineage_fixture("hyperagent-lineage-malformed-manifest");
+    let batch = harness.dir.join("batch");
+    let file = batch.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    manifest["anchor_receipts"] = json!({});
+    fs::write(file, manifest.to_string()).unwrap();
+    fs::write(batch.join("mcq.jsonl"), "invalid JSON\ninvalid JSON\n").unwrap();
+    assert_lineage_refused(&harness.dir, "`anchor_receipts` must be an array");
+
+    let opts = harness.opts(harness.config(true), &sources_path());
+    let error = medsynth_validate::admit::run(&opts).unwrap_err();
+    assert!(
+        error.contains("`anchor_receipts` must be an array"),
+        "{error}"
+    );
+}
+
+#[test]
+fn lineage_refuses_a_short_artifact_digest_in_the_operator_receipt() {
+    let harness = lineage_fixture("hyperagent-lineage-short-digest");
+    let batch = harness.dir.join("batch");
+    let file = batch.join("manifest.json");
+    let receipt_path = harness.dir.join("independent-receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    receipt["artifact_sha256"] = json!("abc");
+    let bytes = serde_json::to_vec(&receipt).unwrap();
+    fs::write(receipt_path, &bytes).unwrap();
+    fs::write(batch.join("operator-receipt.original"), &bytes).unwrap();
+
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    manifest["operator_receipt_sha256"] = json!(sha256_hex(&bytes));
+    fs::write(file, manifest.to_string()).unwrap();
+    assert_lineage_refused(&harness.dir, "receipt and returned manifest disagree");
+}
+
+#[test]
+fn lineage_refuses_an_embedded_carriage_return_even_with_matching_originals() {
+    let harness = lineage_fixture("hyperagent-lineage-carriage-return");
+    replace_lineage_record(&harness.dir, |record| record.replacen('{', "{\r", 1));
+    assert_lineage_refused(&harness.dir, "embedded carriage return");
+}
+
+#[test]
+fn lineage_refuses_session_claims_in_the_replayed_draft() {
+    for (pointer, field) in [("", "serving_vendor"), ("/provenance", "raw_trace_id")] {
+        let harness = lineage_fixture("hyperagent-lineage-draft-claim");
+        replace_lineage_record(&harness.dir, |record| {
+            let mut draft: Value = serde_json::from_str(record).unwrap();
+            draft.pointer_mut(pointer).unwrap()[field] = json!("unbound-claim");
+            draft.to_string()
+        });
+        assert_lineage_refused(
+            &harness.dir,
+            "cannot verify serving-provider or session claims",
+        );
+    }
+}
+
+fn replace_lineage_record(root: &Path, edit: impl FnOnce(&str) -> String) {
+    let batch = root.join("batch");
+    let file = batch.join("manifest.json");
+    let shard = batch.join("mcq.jsonl");
+    let drafts = fs::read_to_string(&shard).unwrap();
+    let record = drafts.lines().next().unwrap();
+    let edited = edit(record);
+    let artifact = fs::read_to_string(batch.join("returned-jsonl.original")).unwrap();
+    let artifact = artifact.replacen(record, &edited, 1);
+
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let digest = sha256_hex(artifact.as_bytes());
+    manifest["batch_id"] = json!(format!("hyperagent-{}", &digest[..20]));
+    let record_digest = sha256_hex(edited.as_bytes());
+    manifest["records"][0]["sha256"] = json!(record_digest);
+    manifest["rights_envelopes"][0]["content_sha256"] = json!(record_digest);
+    write_originals(&batch, manifest, artifact.as_bytes());
+    fs::copy(
+        batch.join("operator-receipt.original"),
+        root.join("independent-receipt.json"),
+    )
+    .unwrap();
+    fs::write(shard, drafts.replacen(record, &edited, 1)).unwrap();
+}
+
+#[test]
+fn lineage_refuses_unbound_hermes_trace_ids() {
+    let harness = lineage_fixture("hyperagent-lineage-trace-id");
+    let file = harness.dir.join("batch/manifest.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for target in ["", "/records/0", "/rights_envelopes/0"] {
+        let mut changed = manifest.clone();
+        changed.pointer_mut(target).unwrap()["raw_trace_id"] = json!("unbound-trace");
+        fs::write(&file, changed.to_string()).unwrap();
+        assert_lineage_refused(
+            &harness.dir,
+            "cannot verify serving-provider or session claims",
+        );
+    }
+}
+
+#[test]
+fn lineage_refuses_identity_drift_missing_rights_and_unbound_session_claims() {
+    let harness = lineage_fixture("hyperagent-lineage-metadata");
+    let file = harness.dir.join("batch/manifest.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for (pointer, replacement, reason) in [
+        (
+            "/batch_id",
+            json!("another-batch"),
+            "batch ID does not match",
+        ),
+        (
+            "/run_id",
+            json!("another-run"),
+            "disagree with batch identity",
+        ),
+        (
+            "/captured_at",
+            json!("2026-12-18T00:00:00Z"),
+            "disagree with batch identity",
+        ),
+        ("/model", json!("Auto"), "invalid or mixed Hyperagent"),
+        (
+            "/rights_envelopes/0/model_id",
+            json!("Kimi K3"),
+            "Hyperagent model mismatch",
+        ),
+        (
+            "/rights_envelopes/0/pin_entry_sha256",
+            json!("0".repeat(64)),
+            "does not match pin_entry_sha256",
+        ),
+        ("/rights_envelopes", json!([]), "one rights_envelopes entry"),
+        (
+            "/rights_envelopes/0",
+            manifest["rights_envelopes"][1].clone(),
+            "missing Hyperagent rights envelope",
+        ),
+        (
+            "/records/0/sha256",
+            json!("0".repeat(64)),
+            "does not match the replayed draft",
+        ),
+        (
+            "/rights_envelopes/0/session_file",
+            json!("hermes.session.json"),
+            "cannot verify serving-provider or session claims",
+        ),
+        (
+            "/channel",
+            json!("openrouter"),
+            "expected a version 1 direct-Hyperagent",
+        ),
+    ] {
+        let mut changed = manifest.clone();
+        if pointer.ends_with("/session_file") {
+            changed["rights_envelopes"][0]["session_file"] = replacement;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+        }
+        fs::write(&file, changed.to_string()).unwrap();
+        assert_lineage_refused(&harness.dir, reason);
+    }
 }
 
 fn smoke_fixture_with_counts(name: &str, counts: [usize; 3]) -> Harness {

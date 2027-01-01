@@ -150,3 +150,55 @@ reviewed. Unused disposition ids are reported, never silently ignored.
 and provenance requirements. The seed corpus is intentionally small and
 rights-documented; release sign-off requires expanding it across the public
 sample-item landscape before the 300-record v0.1 audit can be called complete.
+## Recorded Hyperagent lineage
+
+Run the lineage check locally with the quarantined output of
+`medsynth-generate hyperagent-import` and the independently recorded receipt
+from the original exchange. The importer accepts a receipt with no `run_id`.
+Lineage verification requires a non-empty observed drafting `run_id` without
+surrounding whitespace or control characters. Use the trusted teacher
+registry snapshot for the run if the registry has changed.
+
+```sh
+cargo run --locked -p medsynth-validate --bin medsynth-hyperagent-lineage -- \
+  --batch /private/imported-batch \
+  --operator-receipt /private/exchange/operator-receipt.json \
+  --teachers docs/teachers.md
+```
+
+Use a stable local snapshot throughout verification. The batch manifest,
+independent receipt, four preserved originals, three shards and teacher
+registry must be regular files, with no symlink at the final path component.
+Each file is limited to 1 MiB. The three shards together must also fit in 1 MiB.
+
+The command checks the exact channel, displayed model, capture time, and
+drafting run ID against the operator receipt. It checks the task pack, original
+return and return manifest byte for byte through their recorded digests, and
+reuses the admission loader to bind the replayed rows to their tasks. The
+import directory must contain only the manifest, four preserved originals,
+and three imported shards. Each draft
+must have a matching content digest and exactly one rights envelope
+bound to the trusted smoke pin. Keep the operator receipt independently of the
+imported copy. The check trusts that root of evidence and cannot attest to
+what happened inside the provider.
+
+Success prints a deterministic `held_metadata_only` receipt with the hashes,
+batch and run identity, and rights pin reference. A mismatch exits nonzero
+without a receipt. The receipt carries no drafts, prompts, transcripts, or
+session identifiers and gives no approval for admission, training, or release.
+
+### Owner-operated handoff
+
+The MedSynth operator keeps raw returns and the imported batch quarantined
+and may share the metadata receipt for lineage tracking. The direct-Hyperagent
+receipt uses the observed model label. A Hyperagent run ID gives no evidence
+of a Hermes session or a serving provider.
+
+OpenRouter 1017 remains a separate fallback route. Preserve the exact model
+`deepseek/deepseek-v4.1-flash-1017`, the observed serving provider required by
+the pin, and the original response and session hashes when the operator
+recorded them. When separately authorized Hermes evidence exists, pass the
+original Hermes-route batch manifest and authorized session files to the
+existing Prometheus converter. Verify its receipt against the exact batch
+manifest bytes, rights envelope, and session digest. Keep session material
+private and subject to Prometheus review. [Prometheus Hermes converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md)

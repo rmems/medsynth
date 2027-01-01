@@ -6,9 +6,11 @@
 //! shards or `<format>/*.json` files) with no manifest at all.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::{fs, io};
 
-use medsynth_schema::hyperagent::{Receipt, ReturnedManifest, ReturnedRow, read_exchange_file};
+use medsynth_schema::hyperagent::{
+    MAX_EXCHANGE_BYTES, Receipt, ReturnedManifest, ReturnedRow, read_exchange_bytes,
+};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -20,6 +22,13 @@ mod pack;
 use pack::{HyperagentPack, check_pack_tasks};
 
 use super::hash::{normalize_newlines, sha256_hex, sha256_str};
+
+const HYPERAGENT_ORIGINALS: [(&str, &str); 4] = [
+    ("task_pack_sha256", "task-pack.original"),
+    ("artifact_sha256", "returned-jsonl.original"),
+    ("returned_manifest_sha256", "returned-manifest.original"),
+    ("operator_receipt_sha256", "operator-receipt.original"),
+];
 
 /// One parsed record in the batch.
 #[derive(Debug)]
@@ -76,10 +85,6 @@ impl Batch {
     /// Load a batch directory. Malformed or unclassifiable record files are
     /// hard errors — an admission gate must never skip a file silently.
     pub fn load(dir: &Path) -> Result<Self, String> {
-        let mut files = Vec::new();
-        walk(dir, dir, &mut files).map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
-        files.sort();
-
         let manifest_path = dir.join("manifest.json");
         let manifest = match fs::read_to_string(&manifest_path) {
             Ok(text) => Some(
@@ -90,13 +95,51 @@ impl Batch {
             Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
         };
         check_manifest_sections(manifest.as_ref(), &manifest_path)?;
+        let mut files = Vec::new();
+        walk(dir, dir, &mut |rel| {
+            files.push(rel.to_path_buf());
+            Ok(())
+        })
+        .map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
+        files.sort();
 
         let mut records = Vec::new();
         for file in files {
-            let rel = file.strip_prefix(dir).unwrap_or(&file).to_path_buf();
-            records.extend(load_record_file(&file, &rel)?);
+            records.extend(load_record_file(&dir.join(&file), &file)?);
         }
+        Self::from_records(dir, manifest, records)
+    }
 
+    /// Lineage takes the three bounded shards written by the smoke importer.
+    pub(super) fn load_hyperagent_lineage(dir: &Path, manifest: Value) -> Result<Self, String> {
+        check_manifest_sections(Some(&manifest), &dir.join("manifest.json"))?;
+        let formats = Format::all();
+        let names = formats.map(|format| format!("{}.jsonl", format.slug()));
+        check_lineage_directory(dir, &names)
+            .map_err(|e| format!("cannot scan {}: {e}", dir.display()))?;
+
+        let mut records = Vec::new();
+        let mut shard_bytes = 0;
+        for (format, name) in formats.into_iter().zip(names) {
+            let bytes = read_evidence_file(&dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+            shard_bytes += bytes.len() as u64;
+            if shard_bytes > MAX_EXCHANGE_BYTES {
+                return Err("Hyperagent shards exceed the exchange byte limit".to_owned());
+            }
+            let text = String::from_utf8(bytes).map_err(|e| format!("{name}: {e}"))?;
+            if text.lines().take(3).count() != 2 {
+                return Err(format!("{name}: expected two Hyperagent drafts"));
+            }
+            records.extend(parse_record_file(Path::new(&name), format, text)?);
+        }
+        Self::from_records(dir, Some(manifest), records)
+    }
+
+    fn from_records(
+        dir: &Path,
+        manifest: Option<Value>,
+        records: Vec<DraftRecord>,
+    ) -> Result<Self, String> {
         let hyperagent_pack = check_hyperagent_originals(dir, manifest.as_ref(), &records)?;
 
         let batch_id = manifest
@@ -133,6 +176,10 @@ impl Batch {
         let manifest = self.manifest.as_ref()?;
         (manifest["channel"] == "hyperagent").then_some(())?;
         manifest["model"].as_str()
+    }
+
+    pub(super) fn manifest(&self) -> Option<&Value> {
+        self.manifest.as_ref()
     }
 
     pub(super) fn hyperagent_run_id(&self) -> Option<&str> {
@@ -202,6 +249,10 @@ fn load_record_file(file: &Path, rel: &Path) -> Result<Vec<DraftRecord>, String>
     };
     let text =
         fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", rel.display()))?;
+    parse_record_file(rel, format, text)
+}
+
+fn parse_record_file(rel: &Path, format: Format, text: String) -> Result<Vec<DraftRecord>, String> {
     if !rel.extension().is_some_and(|e| e == "jsonl") {
         let value = serde_json::from_str(&text)
             .map_err(|e| format!("{}: invalid JSON: {e}", rel.display()))?;
@@ -295,7 +346,31 @@ pub(super) fn is_sidecar(rel: &Path) -> bool {
             .any(|s| name.ends_with(s))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn check_lineage_directory(dir: &Path, shards: &[String]) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let expected = name == "manifest.json"
+            || shards.iter().any(|shard| name == shard.as_str())
+            || HYPERAGENT_ORIGINALS
+                .iter()
+                .any(|(_, original)| name == *original);
+        if !expected {
+            return Err(io::Error::other(format!(
+                "unexpected Hyperagent batch entry: {}",
+                name.to_string_lossy()
+            )));
+        }
+        require_regular_evidence(&entry.metadata()?, &entry.path())?;
+    }
+    Ok(())
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    visit: &mut impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -304,17 +379,25 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
             continue;
         }
         if file_type.is_dir() {
-            walk(root, &path, out)?;
-        } else {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let is_record = matches!(
-                path.extension().and_then(|e| e.to_str()),
-                Some("json") | Some("jsonl")
-            ) && !is_sidecar(rel);
-            if is_record {
-                out.push(path);
-            }
+            walk(root, &path, visit)?;
+            continue;
         }
+
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let is_record = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("json") | Some("jsonl")
+        ) && !is_sidecar(rel);
+        if !is_record {
+            continue;
+        }
+        if !file_type.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("record is not a regular file: {}", rel.display()),
+            ));
+        }
+        visit(rel)?;
     }
     Ok(())
 }
@@ -358,23 +441,65 @@ fn check_hyperagent_originals(
     Ok(Some(pack.pins))
 }
 
-fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
-    [
-        ("task_pack_sha256", "task-pack.original"),
-        ("artifact_sha256", "returned-jsonl.original"),
-        ("returned_manifest_sha256", "returned-manifest.original"),
-        ("operator_receipt_sha256", "operator-receipt.original"),
-    ]
-    .into_iter()
-    .map(|(field, filename)| {
-        let original =
-            read_exchange_file(&dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
-        if manifest[field].as_str() != Some(sha256_hex(&original).as_str()) {
-            return Err(format!("{filename}: original digest differs from manifest"));
+/// Check the directory entry before opening it, then validate the opened file.
+pub(super) fn read_evidence_file(path: &Path) -> io::Result<Vec<u8>> {
+    require_regular_evidence(&fs::symlink_metadata(path)?, path)?;
+    read_exchange_bytes(open_evidence_file(path)?, path)
+}
+
+fn open_evidence_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO replacement must not block the open before we inspect the fd.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    require_regular_evidence(&file.metadata()?, path)?;
+    Ok(file)
+}
+
+fn require_regular_evidence(metadata: &fs::Metadata, path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "evidence is a reparse point",
+            ));
         }
-        Ok((field, original))
-    })
-    .collect()
+    }
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn load_originals(dir: &Path, manifest: &Value) -> Result<BTreeMap<&'static str, Vec<u8>>, String> {
+    HYPERAGENT_ORIGINALS
+        .into_iter()
+        .map(|(field, filename)| {
+            let original =
+                read_evidence_file(&dir.join(filename)).map_err(|e| format!("{filename}: {e}"))?;
+            if manifest[field].as_str() != Some(sha256_hex(&original).as_str()) {
+                return Err(format!("{filename}: original digest differs from manifest"));
+            }
+            Ok((field, original))
+        })
+        .collect()
 }
 
 fn check_return_metadata(
@@ -432,6 +557,11 @@ fn match_return_rows(records: &[DraftRecord], model: &str, artifact: &[u8]) -> R
             return Err("original Hyperagent row has the wrong channel or model".to_owned());
         }
         let raw = row.record.get();
+        if raw.contains('\r') {
+            return Err(
+                "original Hyperagent record contains an embedded carriage return".to_owned(),
+            );
+        }
         let record: Value = serde_json::from_str(raw)
             .map_err(|e| format!("invalid original Hyperagent record: {e}"))?;
         let matched = record["id"].as_str().and_then(|id| shards.remove(id));
@@ -443,4 +573,48 @@ fn match_return_rows(records: &[DraftRecord], model: &str, artifact: &[u8]) -> R
         return Err("Hyperagent shard is missing from the original return".to_owned());
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::{self, Command};
+
+    use super::*;
+
+    #[test]
+    fn lineage_refuses_a_fifo_named_like_an_import_shard() {
+        let dir = std::env::temp_dir().join(format!("medsynth-lineage-fifo-{}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let names =
+            ["mcq.jsonl", "case_vignette.jsonl", "tutoring_example.jsonl"].map(str::to_owned);
+        let fifo = Command::new("mkfifo")
+            .arg(dir.join(&names[0]))
+            .output()
+            .unwrap();
+        assert!(fifo.status.success(), "{fifo:?}");
+        for name in &names[1..] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+
+        // Check discovery alone so even a regression can never open the FIFO.
+        let result = check_lineage_directory(&dir, &names);
+        fs::remove_dir_all(dir).unwrap();
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("not a regular file:"), "{error}");
+    }
+
+    #[test]
+    fn evidence_open_does_not_follow_a_replacement_symlink() {
+        let dir = std::env::temp_dir().join(format!("medsynth-lineage-link-{}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let shard = dir.join("mcq.jsonl");
+        let target = dir.join("other.jsonl");
+        fs::write(&shard, b"").unwrap();
+        require_regular_evidence(&fs::symlink_metadata(&shard).unwrap(), &shard).unwrap();
+        fs::rename(&shard, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &shard).unwrap();
+        let result = open_evidence_file(&shard);
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ELOOP));
+    }
 }

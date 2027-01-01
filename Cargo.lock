@@ -1236,6 +1236,7 @@ dependencies = [
  "clap",
  "jsonschema",
  "medsynth-schema",
+ "medsynth-validate",
  "rand_core 0.6.4",
  "rand_pcg 0.3.1",
  "serde",
@@ -1266,6 +1267,7 @@ dependencies = [
  "clap",
  "ego-tree",
  "jsonschema",
+ "libc",
  "medsynth-schema",
  "rayon",
  "reqwest",
@@ -1273,6 +1275,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
