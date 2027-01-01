@@ -196,9 +196,83 @@ of a Hermes session or a serving provider.
 
 OpenRouter 1017 remains a separate fallback route. Preserve the exact model
 `deepseek/deepseek-v4.1-flash-1017`, the observed serving provider required by
-the pin, and the original response and session hashes when the operator
-recorded them. When separately authorized Hermes evidence exists, pass the
-original Hermes-route batch manifest and authorized session files to the
-existing Prometheus converter. Verify its receipt against the exact batch
-manifest bytes, rights envelope, and session digest. Keep session material
-private and subject to Prometheus review. [Prometheus Hermes converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md)
+the pin, and the original response and session hashes when the operator records
+them. Direct Hyperagent archives without bound sessions use the metadata-only
+command above.
+
+#### Capture a separately authorized Hermes session
+
+1. Record the owner's authorization for the bounded engineering task, exact
+   Hermes route and teacher pin, capture scope, and private evidence custodian
+   before the run. Use a dedicated fulfillment directory and approved inputs.
+   Keep credentials, medical content, private conversations, and unrelated
+   runs outside the capture scope. If authorized evidence is unavailable, keep
+   the batch held and record the missing evidence.
+2. Preserve the original request, response, and `<key>.session.json` bytes
+   under their actual fulfillment key. Keep the producer's observed run,
+   session, task and raw-trace IDs, completion flags, and ordered messages.
+   Retain `<key>.session.txt` with the response and session hashes. Preserve
+   the provider evidence required by the [teacher pin](../../docs/teachers.md).
+   Freeze the resulting MedSynth manifest and rights envelopes. Check that
+   every envelope binds the exact session basename and SHA-256 to its draft.
+3. From a clean, trusted Prometheus checkout at the recorded revision, run the
+   [existing converter](https://github.com/rmems/operation-prometheus/blob/main/docs/hermes-first-party-medsynth.md)
+   with an empty Python bytecode cache on the frozen manifest and fulfillment
+   directory. Use separate private output paths outside Git and the input directory.
+
+   ```sh
+   python -B scripts/convert_medsynth_hermes_sessions.py \
+     --batch-manifest /private/batch/manifest.json \
+     --session-root /private/fulfillment \
+     --output /private/conversion/trajectory.jsonl \
+     --report /private/receipt-store/conversion-report.json
+   ```
+
+4. At conversion time, retain the report's original bytes independently from
+   the batch archive. Record the converter revision, operator, UTC timestamp,
+   authorization reference, and SHA-256 of the original report and JSONL in
+   that private receipt store. Preserve the original bytes and any refusals.
+   If conversion reports a secret or policy failure, quarantine the inputs
+   and keep the batch held. A future acceptance attempt needs a fresh,
+   clean authorized capture with its own report.
+
+#### Replay the retained report
+
+From the MedSynth root, use a Python environment with the Prometheus converter
+dependencies already installed. Supply the same trusted local Prometheus
+checkout at the recorded revision and the authorized archived inputs. The
+verifier loads the converter, its local helpers, and the strict validator
+directly from that checkout's Python source.
+
+```sh
+python -B scripts/verify_hermes_receipt.py \
+  --prometheus /local/operation-prometheus \
+  --batch-manifest /private/batch/manifest.json \
+  --session-root /private/fulfillment \
+  --recorded-report /private/receipt-store/conversion-report.json
+```
+
+The verifier replays Prometheus's `medsynth-hermes-convert/0.1.0` policy in
+memory. It compares the original report byte for byte, including the exact
+manifest digest, each record's canonical rights-envelope hash, the session
+digest, and the converter decision. Retain the report without reformatting it
+or regenerating it during verification. The operator verifies authorization
+and independent custody from the capture record.
+
+- Exit `0` verifies the report when all sessions were accepted by Prometheus,
+  the replayed JSONL row count matches the accepted artifact count, and each
+  row passes strict trajectory validation. Compare `converter_report_sha256` and
+  `trajectory_jsonl_sha256` with the independently retained digests before
+  recording acceptance evidence for RM-2630. Fixture results establish offline
+  behavior only.
+- Exit `3` reports a matching receipt as `held` when Prometheus refused any
+  evidence, including missing sessions, orphaned files, or secret findings.
+  A strict validation failure also stays held and reports the fixed code
+  `strict_trajectory_policy`. Held receipts carry no trajectory JSONL digest.
+- Exit `2` indicates a mismatch, missing report, or replay error and emits no receipt.
+
+The strict validator runs in memory. The receipt prints status, counts and
+digests. Session contents, identifiers, validator diagnostics and engineering
+trajectories stay out of the output. The verifier performs no network calls and
+grants no admission, training, or release approval. Direct Hyperagent archives
+without bound sessions use the metadata-only command above.
