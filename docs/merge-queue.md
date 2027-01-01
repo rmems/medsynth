@@ -17,13 +17,17 @@ queue. Review evidence must independently establish what was reviewed.
    commit, missing evidence, or any mismatch in PR, head, or base keeps
    the queue on hold. Passing in-place checks in a test is insufficient to
    establish what happens when the queue tests a different commit.
-3. Before relying on the queue for enforcement, verify an active GitHub
-   ruleset targets `main` with **Restrict updates** and Mergify as the only
-   exempt actor. The owner must authorize any ruleset changes. See
-   [Mergify exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
-4. Replace the hold in a reviewed configuration change only after both
-   stages enforce those checks. Verify the active configuration on
-   `main`, provision the `mergify-ready` label, and keep Test Engine in
+3. Validate the replacement policy in a test environment. Once both stages
+   enforce the checks above, land the reviewed activation PR through the
+   existing GitHub merge path and follow all existing checks and protections.
+   Keep queue requests paused throughout the cutover.
+4. Verify the replacement configuration on `main`. Then, with the owner's
+   authorization, enable and verify an active ruleset targeting `main` with
+   **Restrict updates** and Mergify as the only exempt actor. This order
+   preserves a way to merge the activation PR while the queue is on hold.
+   See [Mergify exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
+5. Provision the `mergify-ready` label and resume manual queue requests only
+   after confirming the ruleset and both queue stages. Keep Test Engine in
    collection-only mode.
 
 ## Qualifying a pull request after activation
