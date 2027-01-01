@@ -32,9 +32,19 @@ fn toy_paths(dir: &TempDir, config: &Value) -> PlanPaths {
     paths.sources = dir.path().join("sources.json");
     let sources = json!({"registry_version":"toy", "sources":[{
         "source_id":"tile-guide", "status":"current", "coverage":["transmission"],
-        "locator_convention":{"examples":["section-1"]}
+        "title": "Fictional Tile Guide", "edition": "1st", "year": 2026,
+        "locator_convention":{
+            "format":"ch<N>:<section-slug> or p.<page>", "examples":["section-1"]
+        }
     }]});
     fs::write(&paths.sources, sources.to_string()).unwrap();
+    let evidence = dir.path().join("evidence.json");
+    common::write_test_evidence(
+        &evidence,
+        &paths.sources,
+        &[("ev-transmission", "tile-guide", "p.12", &["transmission"])],
+    );
+    paths.evidence = Some(evidence);
     paths
 }
 

@@ -8,15 +8,18 @@ use medsynth_generate::hyperagent::{export, import};
 use medsynth_schema::teacher_pin::HYPERAGENT_MODELS;
 use serde_json::{Value, json};
 
-use common::{TempDir, plan_paths, workspace_root};
+use common::{TempDir, smoke_paths, workspace_root};
 
 const MODEL: &str = "Mistral Large 4";
 
 #[test]
 fn shared_approval_covers_exact_roster() {
     let root = workspace_root();
-    let paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
     let temp = TempDir::new("roster");
+    let paths = smoke_paths(
+        temp.path(),
+        &root.join("drafts/hyperagent-smoke/config.json"),
+    );
     for model in [
         "Auto",
         "Deepseek V4.1 Flash",
@@ -48,9 +51,9 @@ fn files(dir: &Path, pack_digest: &str, rows: &str, manifest: &Value) {
 #[test]
 fn originals_round_trip_and_invalid_returns_leave_no_batch() {
     let root = workspace_root();
-    let paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
     let temp = TempDir::new("exchange");
     let dir = temp.path();
+    let paths = smoke_paths(dir, &root.join("drafts/hyperagent-smoke/config.json"));
     let pack_path = dir.join("task-pack.json");
     let digest = export(&paths, MODEL, &pack_path).unwrap();
     let pack = common::read_json(&pack_path);
@@ -114,6 +117,7 @@ fn originals_round_trip_and_invalid_returns_leave_no_batch() {
 
 fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
     let mut rows = Vec::new();
+    let evidence = pack["evidence"].as_array().unwrap();
     for task in pack["tasks"].as_array().unwrap() {
         let format = task["format"].as_str().unwrap();
         let gold = fs::read_to_string(root.join(format!("data/gold/{format}.jsonl"))).unwrap();
@@ -126,6 +130,16 @@ fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
                     .all(|key| row[key] == task[key])
             })
             .unwrap();
+        let passage_id = task["evidence_ids"][0].as_str().unwrap();
+        let passage = evidence
+            .iter()
+            .find(|passage| passage["passage_id"] == passage_id)
+            .unwrap();
+        let pair = (
+            passage["source_id"].as_str().unwrap().to_owned(),
+            passage["locator"].as_str().unwrap().to_owned(),
+        );
+        rewrite_anchors(&mut record, &pair);
         record["id"] = task["id"].clone();
         record["taxonomy_version"] = pack["record_versions"]["taxonomy_version"].clone();
         record["contract_version"] = pack["record_versions"]["contract_version"].clone();
@@ -134,6 +148,26 @@ fn returned_rows(root: &Path, pack: &Value) -> Vec<String> {
         rows.push(json!({ "channel": "hyperagent", "model": MODEL, "record": record }).to_string());
     }
     rows
+}
+
+fn rewrite_anchors(value: &mut Value, pair: &(String, String)) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("source_id") && map.contains_key("locator") {
+                map.insert("source_id".into(), json!(pair.0));
+                map.insert("locator".into(), json!(pair.1));
+            }
+            for child in map.values_mut() {
+                rewrite_anchors(child, pair);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_anchors(item, pair);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn assert_originals_preserved(dir: &Path, good: &Path, original_rows: &str) {
@@ -167,7 +201,8 @@ fn export_checks_pin_and_pack_budget() {
         ("max_prompt_tokens", json!(1), "exceeds max_prompt_tokens"),
     ] {
         let old = std::mem::replace(&mut config["teacher"][field], value);
-        let paths = plan_paths(&common::write_config(&temp, &config));
+        let config_path = common::write_config(&temp, &config);
+        let paths = smoke_paths(temp.path(), &config_path);
         let error = export(&paths, MODEL, &out).unwrap_err();
         assert!(error.to_string().contains(expected), "{error:#}");
         assert!(!out.exists());
@@ -180,9 +215,9 @@ fn import_bounds_artifact_and_checks_operator_timestamp() {
     use medsynth_schema::hyperagent::MAX_EXCHANGE_BYTES;
 
     let root = workspace_root();
-    let paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
     let temp = TempDir::new("artifact-limits");
     let dir = temp.path();
+    let paths = smoke_paths(dir, &root.join("drafts/hyperagent-smoke/config.json"));
     let out = dir.join("batch");
     let digest = export(&paths, MODEL, &dir.join("task-pack.json")).unwrap();
     files(dir, &digest, "", &json!({}));
@@ -208,8 +243,11 @@ fn import_bounds_artifact_and_checks_operator_timestamp() {
 #[test]
 fn output_parent_symlink_cannot_redirect_into_protected_data() {
     let root = workspace_root();
-    let mut paths = plan_paths(&root.join("drafts/hyperagent-smoke/config.json"));
     let temp = TempDir::new("linked-output");
+    let mut paths = smoke_paths(
+        temp.path(),
+        &root.join("drafts/hyperagent-smoke/config.json"),
+    );
     let drafts = temp.path().join("drafts");
     paths.data = temp.path().join("data");
     let protected = paths.data.join("gold");
@@ -230,8 +268,8 @@ fn exporter_refuses_a_pack_the_reader_cannot_load() {
 
     let root = workspace_root();
     let config = root.join("drafts/hyperagent-smoke/config.json");
-    let mut paths = plan_paths(&config);
     let temp = TempDir::new("pack-byte-limit");
+    let mut paths = smoke_paths(temp.path(), &config);
     let schemas = temp.path().join("schemas");
     fs::create_dir(&schemas).unwrap();
     for entry in fs::read_dir(&paths.schemas).unwrap() {

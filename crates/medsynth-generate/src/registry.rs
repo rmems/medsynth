@@ -32,6 +32,8 @@ pub struct SourceEntry {
     pub title: String,
     pub status: String,
     pub coverage: Vec<String>,
+    pub edition: String,
+    pub year: Option<String>,
     pub locator_convention: LocatorConvention,
     /// Exact entry bytes from `docs/sources.json`.
     pub raw: String,
@@ -78,7 +80,27 @@ struct SourceEntryJson {
     #[serde(default)]
     coverage: Vec<String>,
     #[serde(default)]
+    edition: String,
+    #[serde(default)]
+    year: Option<YearValue>,
+    #[serde(default)]
     locator_convention: LocatorConvention,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum YearValue {
+    Number(u64),
+    Text(String),
+}
+
+impl YearValue {
+    fn text(self) -> String {
+        match self {
+            Self::Number(year) => year.to_string(),
+            Self::Text(text) => text,
+        }
+    }
 }
 
 impl SourceRegistry {
@@ -113,6 +135,8 @@ impl SourceRegistry {
                 title: entry.title,
                 status: entry.status,
                 coverage: entry.coverage,
+                edition: entry.edition,
+                year: entry.year.map(YearValue::text),
                 locator_convention: entry.locator_convention,
                 raw: raw_text,
                 sha256,
