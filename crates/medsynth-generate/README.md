@@ -218,6 +218,36 @@ direct dependency because `rand_pcg 0.3` implements that crate's `RngCore` and
 stream. No other new dependency is introduced, and the crate carries no HTTP
 client — teacher fulfillment is file-based.
 
+## Source evidence qualification
+
+Teacher task-pack export is fail-closed on complete source evidence. Supply a
+private evidence bundle with `--evidence <path>`; the bundle is not committed
+because it contains restricted source text. `load_plan` qualifies every
+passage against `docs/sources.json` before any pack is built, and export
+refuses to run without a qualified bundle or when a cell has no qualified
+evidence.
+
+Each passage records source identity (`source_id`), `locator`, explicit
+`subdomains`, the complete `text`, its exact `sha256` content digest,
+`edition`, `complete: true`, permitted use (`rights`: `basis`,
+`permits_teacher_input`, `permits_derivative`), and provenance (`method`,
+`url`, `retrieved_at`, and `registry_entry_sha256` pinning the exact
+`docs/sources.json` entry bytes). A passage is refused when its locator is
+blank or violates the source's locator convention, when its text is missing or
+not marked complete (truncated passages are refused), when its digest is stale
+or mismatched, when the registry entry changed since verification, when the
+source is not current or does not cover a named subdomain, or when rights do not
+permit teacher input and derivative use. Duplicate entries with the same
+source, locator, and digest are collapsed; conflicting digests for one
+locator fail qualification.
+
+The task pack (version 2) carries one shared `evidence` table with the full
+qualified passages and each task references its passages by `evidence_ids`
+instead of duplicating anchor lists. The pack records `evidence_sha256` and
+per-passage digests, and the import manifest records the same evidence
+receipts. Returned drafts may cite only the `source_id` / `locator` pairs of
+their task's evidence passages.
+
 ## Direct Hyperagent smoke
 
 Run the commands from the repository root. Choose one exact label from
@@ -229,11 +259,13 @@ records the shared channel approval for all eight smoke labels and the evidence 
 mkdir -p drafts/hyperagent-smoke/exchange
 cargo run --locked -p medsynth-generate -- hyperagent-export \
   --model 'DeepSeek V4.1 Flash' \
+  --evidence /path/to/private/evidence.json \
   --out drafts/hyperagent-smoke/exchange/task-pack.json
 ```
 
 The pack defines two MCQs, two case vignettes, and two tutoring drafts, with
-assigned IDs, required record versions, schemas, source points, and a per-record output budget. The
+assigned IDs, required record versions, schemas, a shared qualified evidence
+table, each task's `evidence_ids`, and a per-record output budget. The
 command prints the pack's SHA-256. In the smoke config, `max_prompt_tokens` limits the entire serialized pack. Use the pack in one direct Hyperagent run
 with the specified picker label. Stop the run if Auto or fallback takes over.
 Supply the printed pack digest as an input to the run.

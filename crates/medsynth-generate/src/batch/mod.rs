@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::config::{CompletionBudget, Lane, RunConfig, TargetCell, TeacherSelection};
 use crate::error::GenerateError;
+use crate::evidence::EvidenceBundle;
 use crate::format::Format;
 use crate::gold::GoldCorpus;
 use crate::hash::{display_path, sha256_str, text_file_sha256};
@@ -40,6 +41,9 @@ use crate::validate::DraftValidator;
 #[derive(Debug, Clone)]
 pub struct PlanPaths {
     pub config: PathBuf,
+    /// Optional private source-evidence bundle. Task-pack export fails closed
+    /// without one.
+    pub evidence: Option<PathBuf>,
     pub taxonomy: PathBuf,
     pub sources: PathBuf,
     pub teachers: PathBuf,
@@ -62,6 +66,8 @@ pub struct BatchPlan {
     pub teachers_sha256: String,
     pub gold: GoldCorpus,
     pub validator: DraftValidator,
+    /// Qualified source evidence, when an evidence bundle was configured.
+    pub evidence: Option<EvidenceBundle>,
     pub paths: PlanPaths,
 }
 
@@ -153,6 +159,10 @@ pub fn load_plan(
     let registry = SourceRegistry::load(&paths.sources)?;
     let gold = GoldCorpus::load(&paths.gold)?;
     let validator = DraftValidator::load(&paths.schemas)?;
+    let evidence = match &paths.evidence {
+        Some(path) => Some(EvidenceBundle::load(path, &registry).map_err(GenerateError::Evidence)?),
+        None => None,
+    };
     let (pins, pins_error) = match TeacherPinRegistry::load(&paths.teachers) {
         Ok(pins) => (Some(pins), None),
         Err(error) => (None, Some(error.to_string())),
@@ -174,6 +184,7 @@ pub fn load_plan(
         teachers_sha256,
         gold,
         validator,
+        evidence,
         paths: paths.clone(),
     })
 }

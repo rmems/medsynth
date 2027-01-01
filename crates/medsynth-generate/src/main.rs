@@ -51,6 +51,10 @@ struct HyperagentArgs {
     model: String,
     #[arg(long, default_value = "drafts/hyperagent-smoke/config.json")]
     config: PathBuf,
+    /// Private source-evidence bundle JSON. Required for task-pack export;
+    /// restricted source text is never committed to the repository.
+    #[arg(long)]
+    evidence: Option<PathBuf>,
     #[arg(long)]
     out: PathBuf,
 }
@@ -59,6 +63,7 @@ impl HyperagentArgs {
     fn paths(&self) -> PlanPaths {
         PlanPaths {
             config: self.config.clone(),
+            evidence: self.evidence.clone(),
             taxonomy: "docs/taxonomy.md".into(),
             sources: "docs/sources.json".into(),
             teachers: "docs/teachers.md".into(),
@@ -77,6 +82,10 @@ struct RunArgs {
     /// Output directory. Must not be under data/.
     #[arg(long)]
     out: PathBuf,
+    /// Optional private source-evidence bundle JSON, qualified before the
+    /// teacher lane builds any prompt.
+    #[arg(long)]
+    evidence: Option<PathBuf>,
     #[arg(long, default_value = "docs/taxonomy.md")]
     taxonomy: PathBuf,
     #[arg(long, default_value = "docs/sources.json")]
@@ -166,6 +175,7 @@ fn run() -> Result<()> {
 fn run_batch(args: RunArgs) -> Result<()> {
     let paths = PlanPaths {
         config: args.config,
+        evidence: args.evidence,
         taxonomy: args.taxonomy,
         sources: args.sources,
         teachers: args.teachers,

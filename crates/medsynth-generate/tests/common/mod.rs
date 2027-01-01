@@ -23,6 +23,7 @@ pub fn plan_paths(config: &Path) -> PlanPaths {
     let root = workspace_root();
     PlanPaths {
         config: config.to_path_buf(),
+        evidence: None,
         taxonomy: root.join("docs/taxonomy.md"),
         sources: root.join("docs/sources.json"),
         teachers: root.join("docs/teachers.md"),
@@ -30,6 +31,79 @@ pub fn plan_paths(config: &Path) -> PlanPaths {
         gold: root.join("data/gold"),
         data: root.join("data"),
     }
+}
+
+/// Write a test-only evidence bundle for `(passage_id, source_id, locator,
+/// subdomains)` rows. Passage texts are synthetic test fixtures, never real
+/// source text.
+pub fn write_test_evidence(
+    path: &Path,
+    registry_path: &Path,
+    rows: &[(&str, &str, &str, &[&str])],
+) -> PathBuf {
+    use medsynth_generate::SourceRegistry;
+    use medsynth_generate::hash::sha256_str;
+    let registry = SourceRegistry::load(registry_path).unwrap();
+    let passages: Vec<Value> = rows
+        .iter()
+        .map(|(passage_id, source_id, locator, subdomains)| {
+            let entry = registry.get(source_id).unwrap();
+            let text = format!(
+                "Test fixture passage only for {passage_id} (synthetic text, not source text): {source_id} {locator}."
+            );
+            serde_json::json!({
+                "passage_id": passage_id,
+                "source_id": source_id,
+                "locator": locator,
+                "subdomains": subdomains,
+                "text": text,
+                "sha256": sha256_str(&text),
+                "edition": "2026 test edition",
+                "complete": true,
+                "rights": {
+                    "basis": "test-fixture-only",
+                    "permits_teacher_input": true,
+                    "permits_derivative": true,
+                },
+                "provenance": {
+                    "method": "offline-test-fixture",
+                    "url": "https://example.invalid/test-fixture",
+                    "retrieved_at": "2026-12-30",
+                    "registry_entry_sha256": entry.sha256,
+                },
+            })
+        })
+        .collect();
+    let bundle = serde_json::json!({"evidence_version": 1, "passages": passages});
+    std::fs::write(path, serde_json::to_string_pretty(&bundle).unwrap()).unwrap();
+    path.to_path_buf()
+}
+
+/// The default smoke config's cells, wired to a test evidence bundle covering
+/// its subdomains from a current registry source.
+pub fn smoke_paths(dir: &Path, config: &Path) -> PlanPaths {
+    let mut paths = plan_paths(config);
+    let evidence = dir.join("evidence.json");
+    write_test_evidence(
+        &evidence,
+        &paths.sources,
+        &[
+            (
+                "ev-animal-structure",
+                "boundless-anatomy-physiology-2018",
+                "sec21.4A:lungs",
+                &["animal_structure"],
+            ),
+            (
+                "ev-gastrointestinal",
+                "boundless-anatomy-physiology-2018",
+                "sec22.7F:bile",
+                &["gastrointestinal"],
+            ),
+        ],
+    );
+    paths.evidence = Some(evidence);
+    paths
 }
 
 pub fn sample_config() -> PathBuf {

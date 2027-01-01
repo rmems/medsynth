@@ -26,6 +26,9 @@ pub enum GenerateError {
     /// The checked-in JSON Schemas could not be compiled.
     #[error("schema setup error: {0}")]
     Schema(String),
+    /// The source evidence bundle failed qualification.
+    #[error("source evidence error: {0}")]
+    Evidence(String),
     /// The teacher lane refused or failed.
     #[error(transparent)]
     Teacher(#[from] TeacherError),

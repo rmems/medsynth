@@ -13,8 +13,9 @@ use medsynth_schema::teacher_pin::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::batch::{BatchPlan, PlanPaths, anchor_pack, check_output_dir, load_plan};
+use crate::batch::{BatchPlan, PlanPaths, check_output_dir, load_plan};
 use crate::config::Lane;
+use crate::evidence::{EvidenceBundle, QualifiedPassage};
 use crate::format::Format;
 use crate::hash::sha256_hex;
 use crate::manifest::{AnchorReceipt, anchor_receipts};
@@ -22,7 +23,7 @@ use crate::matrix::{domain_slug, tier_slug};
 use crate::validate::{ExpectedProvenance, ValidationContext, parse_typed};
 
 const CHANNEL: &str = "hyperagent";
-const INSTRUCTIONS: &str = "Select the exact pack model. Disable Auto and fallback. Stop if the model changes. Return one compact JSONL row per task with exactly channel, model, and record. Use the task's format schema and prescribed identity, taxonomy, and record_versions. Use both version values even for an unverified draft. Leave verification_status unverified. Treat answer keys as proposals for independent review. Use supplied anchors only where they support the claim. Omit claims without supporting evidence. Use fictional patients and observations. Do not copy or paraphrase exam, question-bank, textbook, or published case material. Do not provide correctness, rights, cost, usage, provider, or revision attestations. Compute artifact_sha256 using a file tool on the exact returned JSONL bytes. Return a separate JSON manifest with exactly channel, model, task_pack_sha256, artifact_sha256, and count.";
+const INSTRUCTIONS: &str = "Select the exact pack model. Disable Auto and fallback. Stop if the model changes. Return one compact JSONL row per task with exactly channel, model, and record. Use the task's format schema and prescribed identity, taxonomy, and record_versions. Use both version values even for an unverified draft. Leave verification_status unverified. Treat answer keys as proposals for independent review. Cite only the source_id and locator pairs of the evidence passages listed for the task; every clinical claim block needs an anchor that its passage actually supports, and claims without supporting evidence must be omitted. Do not paste or closely paraphrase passage text into the record. Use fictional patients and observations. Do not copy or paraphrase exam, question-bank, textbook, or published case material. Do not provide correctness, rights, cost, usage, provider, or revision attestations. Compute artifact_sha256 using a file tool on the exact returned JSONL bytes. Return a separate JSON manifest with exactly channel, model, task_pack_sha256, artifact_sha256, and count.";
 
 #[derive(Serialize)]
 struct Task {
@@ -31,7 +32,8 @@ struct Task {
     domain: String,
     subdomain: String,
     tier: String,
-    anchors: Vec<Value>,
+    /// Ids into the pack's shared evidence table.
+    evidence_ids: Vec<String>,
 }
 
 impl Task {
@@ -56,6 +58,9 @@ struct Exchange {
     plan: BatchPlan,
     pin: TeacherPinEntry,
     tasks: Vec<Task>,
+    /// Qualified passages used by at least one task, keyed by passage id.
+    evidence: BTreeMap<String, QualifiedPassage>,
+    evidence_sha256: String,
     pack: Vec<u8>,
 }
 
@@ -102,7 +107,11 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
 
     let plan = load_plan(paths, None)?;
     let selection = smoke_selection(&plan, &pin)?;
-    let tasks = smoke_tasks(&plan, &pin, model)?;
+    let evidence = plan.evidence.as_ref().ok_or_else(|| {
+        anyhow!("teacher task-pack export requires a qualified source evidence bundle (--evidence)")
+    })?;
+    let evidence_sha256 = evidence.sha256.clone();
+    let (tasks, used_evidence) = smoke_tasks(&plan, &pin, model, evidence)?;
     let schemas: BTreeMap<_, Value> = Format::all()
         .into_iter()
         .map(|format| {
@@ -110,8 +119,9 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
             Ok((format, serde_json::from_slice(&fs::read(file)?)?))
         })
         .collect::<Result<_>>()?;
+    let evidence_list: Vec<_> = used_evidence.values().collect();
     let pack = json!({
-        "version": 1, "channel": CHANNEL, "model": model,
+        "version": 2, "channel": CHANNEL, "model": model,
         "instructions": INSTRUCTIONS,
         "record_versions": {
             "taxonomy_version": crate::TAXONOMY_VERSION,
@@ -122,8 +132,10 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
             "prompt_version": selection.prompt_version, "template_version": null
         },
         "sources_sha256": plan.registry.file_sha256, "taxonomy_sha256": plan.matrix.sha256,
+        "evidence_sha256": evidence_sha256,
         "pin_entry_sha256": pin.entry_sha256, "config_sha256": plan.config_sha256,
         "max_output_tokens_per_record": selection.max_output_tokens,
+        "evidence": evidence_list,
         "tasks": tasks, "schemas": schemas,
     });
     let mut pack = serde_json::to_vec_pretty(&pack)?;
@@ -141,13 +153,21 @@ fn exchange(paths: &PlanPaths, model: &str) -> Result<Exchange> {
         plan,
         pin,
         tasks,
+        evidence: used_evidence,
+        evidence_sha256,
         pack,
     })
 }
 
-fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<Vec<Task>> {
+fn smoke_tasks(
+    plan: &BatchPlan,
+    pin: &TeacherPinEntry,
+    model: &str,
+    evidence: &EvidenceBundle,
+) -> Result<(Vec<Task>, BTreeMap<String, QualifiedPassage>)> {
     let mut counts = BTreeMap::new();
     let mut tasks = Vec::new();
+    let mut used_evidence: BTreeMap<String, QualifiedPassage> = BTreeMap::new();
     for cell in &plan.config.cells {
         ensure!(
             cell.lane == Lane::Teacher && (1..=2).contains(&cell.count),
@@ -162,18 +182,32 @@ fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<V
             *count + cell.count <= 2,
             "smoke requires exactly two tasks per format"
         );
-        let anchors: Vec<_> = anchor_pack(plan, cell).into_iter().map(|anchor| {
-            json!({"source_id": anchor.source_id, "locator": anchor.locator, "fact": anchor.fact})
-        }).collect();
+        let passages = evidence.for_subdomain(cell.subdomain_slug());
         ensure!(
-            !anchors.is_empty(),
-            "smoke cell has no approved anchor points"
+            !passages.is_empty(),
+            "smoke cell {} / {} has no qualified source evidence",
+            cell.format.slug(),
+            cell.subdomain_slug()
         );
+        let evidence_ids: Vec<String> = passages
+            .iter()
+            .map(|passage| passage.passage_id.clone())
+            .collect();
+        for passage in passages {
+            used_evidence
+                .entry(passage.passage_id.clone())
+                .or_insert_with(|| passage.clone());
+        }
         for _ in 0..cell.count {
             *count += 1;
             let identity = format!(
-                "{model}\n{}\n{}\n{}\n{}",
-                pin.entry_sha256, plan.config_sha256, plan.registry.file_sha256, cell.format
+                "{model}\n{}\n{}\n{}\n{}\n{}\n{}",
+                pin.entry_sha256,
+                plan.config_sha256,
+                plan.registry.file_sha256,
+                evidence.sha256,
+                cell.format,
+                evidence_ids.join(",")
             );
             tasks.push(Task {
                 id: format!(
@@ -185,7 +219,7 @@ fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<V
                 domain: domain_slug(cell.domain).into(),
                 subdomain: cell.subdomain_slug().into(),
                 tier: tier_slug(cell.tier).into(),
-                anchors: anchors.clone(),
+                evidence_ids: evidence_ids.clone(),
             });
         }
     }
@@ -193,7 +227,7 @@ fn smoke_tasks(plan: &BatchPlan, pin: &TeacherPinEntry, model: &str) -> Result<V
         tasks.len() == 6,
         "smoke requires exactly two tasks per format"
     );
-    Ok(tasks)
+    Ok((tasks, used_evidence))
 }
 
 fn resolved_output(paths: &PlanPaths, out: &Path) -> Result<PathBuf> {
@@ -317,6 +351,8 @@ impl ReturnedFiles {
             "artifact_sha256": artifact_hash, "returned_manifest_sha256": receipt.manifest_sha256,
             "operator_receipt_sha256": sha256_hex(&receipt_bytes),
             "captured_at": receipt.captured_at, "run_id": receipt.run_id,
+            "evidence_sha256": batch.evidence_sha256,
+            "evidence": batch.evidence,
             "records": batch.records, "anchor_receipts": batch.receipts,
             "rights_envelopes": batch.envelopes,
         });
@@ -386,6 +422,19 @@ fn parse_rows(exchange: &Exchange, model: &str, files: &ReturnedFiles) -> Result
         task.check_taxonomy(&value)?;
         batch.add(exchange, task, &row)?;
     }
+    batch.evidence_sha256 = exchange.evidence_sha256.clone();
+    batch.evidence = exchange
+        .evidence
+        .values()
+        .map(|passage| {
+            json!({
+                "passage_id": passage.passage_id,
+                "source_id": passage.source_id,
+                "locator": passage.locator,
+                "sha256": passage.sha256,
+            })
+        })
+        .collect();
 
     Ok(batch)
 }
@@ -396,6 +445,8 @@ struct ImportedBatch {
     records: Vec<Value>,
     envelopes: Vec<Value>,
     receipts: Vec<AnchorReceipt>,
+    evidence_sha256: String,
+    evidence: Vec<Value>,
 }
 
 impl ImportedBatch {
@@ -410,15 +461,21 @@ impl ImportedBatch {
             .as_ref()
             .context("missing smoke prompt configuration")?;
         let allowlist: BTreeSet<_> = task
-            .anchors
+            .evidence_ids
             .iter()
-            .map(|anchor| {
-                (
-                    anchor["source_id"].as_str().unwrap_or_default().to_owned(),
-                    anchor["locator"].as_str().unwrap_or_default().to_owned(),
-                )
+            .map(|passage_id| {
+                exchange
+                    .evidence
+                    .get(passage_id)
+                    .map(QualifiedPassage::anchor_pair)
+                    .with_context(|| {
+                        format!(
+                            "{}: task cites evidence passage `{passage_id}` not in the pack",
+                            task.id
+                        )
+                    })
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let context = ValidationContext {
             expected: ExpectedProvenance::Hyperagent {
                 model,
