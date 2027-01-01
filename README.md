@@ -2,6 +2,7 @@
 
 [![License: Apache 2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-blue.svg)](LICENSE-APACHE)
 [![Status](https://img.shields.io/badge/status-v0.1%20in%20construction-orange.svg)](https://github.com/rmems/medsynth/issues)
+[![CodeFactor grade](https://www.codefactor.io/repository/github/rmems/medsynth/badge)](https://www.codefactor.io/repository/github/rmems/medsynth)
 [![Maintainability](https://qlty.sh/gh/rmems/projects/medsynth/maintainability.svg)](https://qlty.sh/gh/rmems/projects/medsynth)
 [![CodeScene Average Code Health](https://codescene.io/projects/84015/status-badges/average-code-health)](https://codescene.io/projects/84015)
 [![CodeScene Hotspot Code Health](https://codescene.io/projects/84015/status-badges/hotspot-code-health)](https://codescene.io/projects/84015)
