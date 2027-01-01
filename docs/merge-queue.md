@@ -5,6 +5,17 @@ The proposed queue is locked. Both stages require `base=main` and
 hold and still require `rmems`. Command restrictions verify who requested the
 queue. Review evidence must independently establish what was reviewed.
 
+## Landing the hold
+
+The current configuration on `main` governs merges until the hold lands.
+Before merging the hold, have the owner pause the live queue for `main`,
+remove queued PRs, and cancel pending queue requests. Ask contributors to
+hold new requests, since [a paused queue can still accept them](https://docs.mergify.com/merge-queue/pause/).
+Verify the pause and that the queue and pending requests are empty. Merge
+the reviewed hold PR through the existing GitHub merge path with its checks
+and protections, then verify the hold on `main`. Keep the queue paused
+through the activation steps below.
+
 ## Before activation
 
 1. Verify a trusted GitHub App can attest that the authorized maintainer
@@ -26,9 +37,10 @@ queue. Review evidence must independently establish what was reviewed.
    **Restrict updates** and Mergify as the only exempt actor. This order
    preserves a way to merge the activation PR while the queue is on hold.
    See [Mergify exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
-5. Provision the `mergify-ready` label and resume manual queue requests only
-   after confirming the ruleset and both queue stages. Keep Test Engine in
-   collection-only mode.
+5. Once the ruleset and both stages are verified, recheck the queue and
+   cancel any requests that arrived during the pause. Provision the
+   `mergify-ready` label, then resume queue processing and accept fresh,
+   qualified manual requests. Keep Test Engine in collection-only mode.
 
 ## Qualifying a pull request after activation
 
