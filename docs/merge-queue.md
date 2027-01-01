@@ -32,15 +32,23 @@ through the activation steps below.
    enforce the checks above, land the reviewed activation PR through the
    existing GitHub merge path and follow all existing checks and protections.
    Keep queue requests paused throughout the cutover.
-4. Verify the replacement configuration on `main`. Then, with the owner's
-   authorization, enable and verify an active ruleset targeting `main` with
-   **Restrict updates** and Mergify as the only exempt actor. This order
-   preserves a way to merge the activation PR while the queue is on hold.
+4. Verify the replacement configuration on `main`. Record the current
+   GitHub ruleset configuration and confirm who has authority to restore it.
+   With the owner's authorization, enable and verify an active ruleset
+   targeting `main` with **Restrict updates** and Mergify as the only exempt
+   actor. This order preserves a way to merge the activation PR while the
+   queue is on hold.
    See [Mergify exclusive mode](https://docs.mergify.com/merge-queue/deploy/#approach-2-exclusive-mode).
 5. Once the ruleset and both stages are verified, recheck the queue and
    cancel any requests that arrived during the pause. Provision the
    `mergify-ready` label, then resume queue processing and accept fresh,
    qualified manual requests. Keep Test Engine in collection-only mode.
+
+If verification on `main` fails, keep or return the queue to a paused state
+and clear pending requests. Have the authorized owner restore the recorded
+GitHub ruleset configuration, then land the fix through the existing
+reviewed GitHub merge path. Repeat the activation checks before resuming
+queue processing.
 
 ## Qualifying a pull request after activation
 
